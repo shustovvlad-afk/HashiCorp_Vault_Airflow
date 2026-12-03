@@ -85,3 +85,32 @@ Airflow: достаточно вывести его в лог через `print(
 - HashiCorp Vault (KV v2, Database Secrets Engine, AppRole/Kubernetes auth,
   audit device)
 - Python
+
+## Песочница (реализация)
+
+Описание, запуск и ограничения — в [README.md](README.md).
+
+| Путь | Назначение |
+|---|---|
+| `docker-compose.yml` | Vault (dev), Airflow 2.10 (CeleryExecutor), воркеры `team_a`/`team_b`, тестовые БД (профиль `local-db`) |
+| `vault/init.sh`, `vault/policies/`, `vault/sql/` | Настройка Vault: аудит, KV v2 `airflow/`, AppRole, userpass, политики, Database Secrets Engine |
+| `lib/vault_team_backend/` | Secrets backend: `VaultBackend` + AppRole из файлов + поле `vault_dynamic_role` |
+| `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` |
+| `docker/airflow/` | Образ Airflow, инициализация ролей и пользователей |
+| `dags/team_a/`, `dags/team_b/` | Демо-DAG-и, в т. ч. `team_a_cross_team_attempt` (проверка изоляции) |
+| `scripts/check_sandbox.sh` | Проверка критериев готовности |
+| `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
+
+Проверка после изменений:
+
+```bash
+docker compose --profile local-db up -d --build
+# запустить демо-DAG-и (README, шаг 3), затем:
+./scripts/check_sandbox.sh
+```
+
+Правила для изменений:
+
+- Не давать Airflow root-токен Vault и не класть секреты в `docker-compose.yml`,
+  DAG-и или метабазу Airflow. Значения — только в `.env` (не коммитится) и в Vault.
+- Новая команда добавляется во все места из раздела README «Добавить новую команду».
