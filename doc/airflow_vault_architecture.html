@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 12) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 18) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
@@ -15,9 +15,7 @@
   <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3>
   <p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong>
     (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p>
-  <p><img alt="image.png" height="559px"
-      src="https://kb.bi.group/doc_files/attachments/content/images/2026/12/11/a9fadfcd745f4fb098d12f19cb8b2848.png"
-      width="859px" /></p>
+  <p><img alt="image.png" height="336px" src="images/pg_bi_mdm.png" width="516px" /></p>
   <p><em>Пример такого соединение pg_bi_mdm в UI Airflow (Admin → Connections → Edit Connection)</em></p>
   <p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое
     значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p>
@@ -103,6 +101,11 @@ leak_password()</code></pre>
     Каждая команда читает и изменяет только свою папку.</p>
   <p><img alt="Папки команд team_mdm и team_opera в хранилище airflow в UI Vault" src="images/vault_teams.png"
       width="621px" height="370px"></p>
+  <p>Креды команды MDM</p>
+  <p><img alt="image.png" height="426px" src="images/vault_creds_team_mdm.png" width="660px"></p>
+  <p>Креды команды Opera</p>
+  <p><img alt="image.png" height="480px" src="images/vault_creds_team_opera.png" width="609px"></p>
+  <p></p>
   <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
   <p><img alt="Схема: Airflow и Vault, воркеры team_opera и team_mdm" src="images/airflow_vault_architecture.png"
       width="900px" height="718px"></p>
