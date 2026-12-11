@@ -131,6 +131,14 @@ docker compose --profile local-db up -d --build
   (`library_id` `54416c65-48c5-4b7f-b65d-46608ca381f7`, `space_id` 426,
   `directory_id` 4274).
 
+Страница инструкции: «Airflow + Vault Установка в prod (Kubernetes)», источник —
+`doc/prod_install.md`.
+
+- Ссылка: https://kb.bi.group/document/view/c1a018d4-e955-4216-aab2-ce4d8c734353
+- ID документа: `c1a018d4-e955-4216-aab2-ce4d8c734353`, тот же каталог.
+- Относительные ссылки на файлы репозитория при публикации заменяются ссылками на
+  GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/...`).
+
 Работа с сайтом:
 
 - Доступ через MCP: `URL` и `TOKEN` из `D:\WORK\kb.bi.group\.env`, токен
