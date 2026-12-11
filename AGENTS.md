@@ -96,7 +96,7 @@ Airflow: достаточно вывести его в лог через `print(
 | `vault/init.sh`, `vault/policies/`, `vault/sql/` | Настройка Vault: аудит, KV v2 `airflow/`, AppRole, userpass, политики, Database Secrets Engine |
 | `lib/vault_team_backend/` | Secrets backend: `VaultBackend` + AppRole из файлов + поле `vault_dynamic_role` |
 | `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` |
-| `docker/airflow/` | Образ Airflow, инициализация ролей и пользователей |
+| `docker/airflow/` | Образ Airflow (зависимости — `requirements.txt`), инициализация ролей и пользователей |
 | `dags/team_a/`, `dags/team_b/` | Демо-DAG-и, в т. ч. `team_a_cross_team_attempt` (проверка изоляции) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
