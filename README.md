@@ -22,8 +22,8 @@
                  ┌────────────── Vault ───────────────┐
                  │ KV v2  airflow/team_opera/...      │
                  │        airflow/team_mdm/...        │
-                 │ database/creds/team_opera_pg  ─────┼──► ваш PostgreSQL
-                 │ database/creds/team_mdm_mssql ─────┼──► ваш MS SQL
+                 │ database/creds/team_opera_pg  ─────┼──► PostgreSQL
+                 │ database/creds/team_mdm_mssql ─────┼──► MS SQL
                  │ AppRole team_opera / team_mdm      │
                  │ audit.log                          │
                  └──────▲──────────────────▲──────────┘
