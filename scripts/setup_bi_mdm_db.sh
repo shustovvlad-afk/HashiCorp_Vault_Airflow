@@ -4,7 +4,7 @@
 # пользователя BI_MDM_PG_USER с правом подключаться только к ней.
 # Идемпотентен: повторный запуск ничего не дублирует, пароль приводит к значению из .env.
 #
-# Соединение pg_bi_mdm в Vault (airflow/team_a/connections/pg_bi_mdm) создаёт
+# Соединение pg_bi_mdm в Vault (airflow/team_opera/connections/pg_bi_mdm) создаёт
 # vault/init.sh. Пароль хранится только в .env и Vault.
 set -euo pipefail
 cd "$(dirname "$0")/.."

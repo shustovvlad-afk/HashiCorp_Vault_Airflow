@@ -6,7 +6,7 @@
     docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" \\
       -e VAULT_TOKEN=<токен админа команды> \\
       --entrypoint python airflow-scheduler /scripts/migrate_connections.py \\
-      --team team_a --conn-id my_pg --conn-id my_api [--dynamic-role my_pg=team_a_pg] [--delete]
+      --team team_opera --conn-id my_pg --conn-id my_api [--dynamic-role my_pg=team_opera_pg] [--delete]
 
 Без --delete соединения только копируются в Vault (удобно сначала проверить работу DAG-ов).
 С --dynamic-role логин и пароль в Vault не переносятся: их будет выдавать Database Secrets Engine.

@@ -9,38 +9,38 @@ ok()   { echo "  [OK]   $*"; PASS=$((PASS + 1)); }
 bad()  { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
 dc()   { docker compose "$@"; }
 sql()  { dc exec -T airflow-db psql -U airflow -tAc "$1"; }
-pyA()  { dc exec -T airflow-worker-team-a python -c "$1" 2>&1; }
+pyA()  { dc exec -T airflow-worker-team-opera python -c "$1" 2>&1; }
 
 echo "1. В метабазе Airflow нет паролей соединений"
 n=$(sql "select count(*) from connection where coalesce(password,'') <> '' or coalesce(extra,'') ilike '%password%'")
 [[ "$n" == "0" ]] && ok "соединений с паролями: 0" || bad "соединений с паролями: $n"
 
-echo "2. Воркер team_a видит свои секреты и не видит секреты team_b"
+echo "2. Воркер team_opera видит свои секреты и не видит секреты team_mdm"
 out=$(pyA '
 import hvac, pathlib
 r = lambda f: pathlib.Path("/run/vault/" + f).read_text().strip()
 c = hvac.Client(url="http://vault:8200"); c.auth.approle.login(role_id=r("role_id"), secret_id=r("secret_id"))
-c.secrets.kv.v2.read_secret_version(path="team_a/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)
+c.secrets.kv.v2.read_secret_version(path="team_opera/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)
 print("own:ok")
 for name, call in [
-    ("kv", lambda: c.secrets.kv.v2.read_secret_version(path="team_b/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)),
-    ("db", lambda: c.secrets.database.generate_credentials(name="team_b_mssql")),
+    ("kv", lambda: c.secrets.kv.v2.read_secret_version(path="team_mdm/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)),
+    ("db", lambda: c.secrets.database.generate_credentials(name="team_mdm_mssql")),
 ]:
     try: call(); print(name + ":LEAK")
     except hvac.exceptions.Forbidden: print(name + ":forbidden")
 ')
 grep -q "own:ok" <<<"$out"       && ok "свой секрет читается"            || bad "свой секрет не читается: $out"
-grep -q "kv:forbidden" <<<"$out" && ok "KV team_b: 403 Forbidden"        || bad "KV team_b доступен: $out"
-grep -q "db:forbidden" <<<"$out" && ok "учётки БД team_b: 403 Forbidden" || bad "учётки БД team_b доступны: $out"
+grep -q "kv:forbidden" <<<"$out" && ok "KV team_mdm: 403 Forbidden"        || bad "KV team_mdm доступен: $out"
+grep -q "db:forbidden" <<<"$out" && ok "учётки БД team_mdm: 403 Forbidden" || bad "учётки БД team_mdm доступны: $out"
 
 echo "3. Украденные role_id/secret_id не работают с другого адреса"
-role_id=$(dc exec -T airflow-worker-team-a cat /run/vault/role_id)
-secret_id=$(dc exec -T airflow-worker-team-a cat /run/vault/secret_id)
+role_id=$(dc exec -T airflow-worker-team-opera cat /run/vault/role_id)
+secret_id=$(dc exec -T airflow-worker-team-opera cat /run/vault/secret_id)
 if dc exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
      vault write -field=token auth/approle/login role_id="$role_id" secret_id="$secret_id" >/dev/null 2>&1; then
-  bad "вход по AppRole team_a из контейнера vault удался"
+  bad "вход по AppRole team_opera из контейнера vault удался"
 else
-  ok "вход по AppRole team_a с чужого IP отклонён"
+  ok "вход по AppRole team_opera с чужого IP отклонён"
 fi
 
 echo "4. Динамические учётки БД с коротким TTL"
@@ -48,17 +48,17 @@ out=$(pyA '
 import hvac, pathlib
 r = lambda f: pathlib.Path("/run/vault/" + f).read_text().strip()
 c = hvac.Client(url="http://vault:8200"); c.auth.approle.login(role_id=r("role_id"), secret_id=r("secret_id"))
-s = c.secrets.database.generate_credentials(name="team_a_pg")
+s = c.secrets.database.generate_credentials(name="team_opera_pg")
 print("ttl=%d" % s["lease_duration"])
 ')
 ttl=$(grep -o 'ttl=[0-9]*' <<<"$out" | cut -d= -f2)
-if [[ -n "$ttl" && "$ttl" -le 900 ]]; then ok "PostgreSQL team_a: TTL ${ttl}s"; else bad "PostgreSQL team_a: $out"; fi
+if [[ -n "$ttl" && "$ttl" -le 900 ]]; then ok "PostgreSQL team_opera: TTL ${ttl}s"; else bad "PostgreSQL team_opera: $out"; fi
 
 echo "5. Пароли в логах задач замаскированы"
-logs=$(dc exec -T airflow-worker-team-a sh -c 'cat /opt/airflow/logs/dag_id=team_*/run_id=*/task_id=show_masking/attempt=*.log 2>/dev/null')
+logs=$(dc exec -T airflow-worker-team-opera sh -c 'cat /opt/airflow/logs/dag_id=team_*/run_id=*/task_id=show_masking/attempt=*.log 2>/dev/null')
 if [[ -z "$logs" ]]; then
   bad "логов show_masking нет — запустите демо-DAG-и (см. README)"
-elif grep -qE "password: \*\*\*" <<<"$logs" && ! grep -qE "team-[ab]-static-password|team-[ab]-sandbox-token" <<<"$logs"; then
+elif grep -qE "password: \*\*\*" <<<"$logs" && ! grep -qE "team-(opera|mdm)-static-password|team-(opera|mdm)-sandbox-token" <<<"$logs"; then
   ok "в логах password: *** и нет значений секретов"
 else
   bad "в логах есть незамаскированные секреты"

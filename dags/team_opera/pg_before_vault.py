@@ -3,7 +3,7 @@
 Соединение pg_vault_test_metastore заведено в Admin -> Connections (таблица
 connection). Его видит любой с доступом к Connections в UI или к
 `airflow connections get`, а код любого DAG-а может его прочитать.
-Сравните с team_a_pg_vault_test: там то же подключение хранится в Vault.
+Сравните с team_opera_pg_vault_test: там то же подключение хранится в Vault.
 Порядок поиска соединения в Airflow: secrets backend (Vault) -> env -> метабаза.
 """
 
@@ -15,7 +15,7 @@ from airflow.decorators import dag, task
 
 
 @dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "before-vault"])
-def team_a_pg_before_vault():
+def team_opera_pg_before_vault():
     @task
     def read_test_value() -> str:
         from airflow.hooks.base import BaseHook
@@ -36,4 +36,4 @@ def team_a_pg_before_vault():
     read_test_value()
 
 
-team_a_pg_before_vault()
+team_opera_pg_before_vault()

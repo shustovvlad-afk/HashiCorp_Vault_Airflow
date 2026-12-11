@@ -92,17 +92,17 @@ Airflow: достаточно вывести его в лог через `print(
 
 | Путь | Назначение |
 |---|---|
-| `docker-compose.yml` | Vault (dev), Airflow 2.10 (CeleryExecutor), воркеры `team_a`/`team_b`, тестовые БД (профиль `local-db`) |
+| `docker-compose.yml` | Vault (dev), Airflow 2.10 (CeleryExecutor), воркеры `team_opera`/`team_mdm`, тестовые БД (профиль `local-db`) |
 | `vault/init.sh`, `vault/policies/`, `vault/sql/` | Настройка Vault: аудит, KV v2 `airflow/`, AppRole, userpass, политики, Database Secrets Engine |
 | `lib/vault_team_backend/` | Secrets backend: `VaultBackend` + AppRole из файлов + поле `vault_dynamic_role` |
 | `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` |
 | `docker/airflow/` | Образ Airflow (зависимости — `requirements.txt`), инициализация ролей и пользователей |
-| `dags/team_a/`, `dags/team_b/` | Демо-DAG-и, в т. ч. `team_a_cross_team_attempt` (проверка изоляции) |
+| `dags/team_opera/`, `dags/team_mdm/` | Демо-DAG-и, в т. ч. `team_opera_cross_team_attempt` (проверка изоляции) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
-| `scripts/setup_vault_test_db.sh`, `dags/team_a/pg_vault_test.py` | Кейс «обычное соединение со статическим пользователем» (см. ниже) |
-| `scripts/setup_bi_mdm_db.sh` | Соединение `pg_bi_mdm` (`airflow/team_a/connections/pg_bi_mdm`): локальная копия прод-коннекта CLSBINDB02 / `bi_mdm_prod_01` / `svc_airflow_app`, пароль `BI_MDM_PG_PASSWORD` в `.env` |
-| `dags/team_a/pg_before_vault.py` | Антипример «как было до Vault»: то же соединение в метабазе Airflow |
+| `scripts/setup_vault_test_db.sh`, `dags/team_opera/pg_vault_test.py` | Кейс «обычное соединение со статическим пользователем» (см. ниже) |
+| `scripts/setup_bi_mdm_db.sh` | Соединение `pg_bi_mdm` (`airflow/team_opera/connections/pg_bi_mdm`): локальная копия прод-коннекта CLSBINDB02 / `bi_mdm_prod_01` / `svc_airflow_app`, пароль `BI_MDM_PG_PASSWORD` в `.env` |
+| `dags/team_opera/pg_before_vault.py` | Антипример «как было до Vault»: то же соединение в метабазе Airflow |
 
 Проверка после изменений:
 
@@ -156,8 +156,8 @@ docker compose --profile local-db up -d --build
 | Где | Что |
 |---|---|
 | PostgreSQL (`PG_HOST` из `.env`) | база `vault_test`, таблица `test(id serial, value text)` с одной строкой; пользователь `VAULT_TEST_PG_USER` (по умолчанию `vault_test_user`) с правами `CONNECT` на базу и `SELECT` на `test`. У `PUBLIC` право `CONNECT` к базе отозвано |
-| Vault | `airflow/team_a/connections/pg_vault_test`: `conn_type=postgres`, `host`, `port`, `schema=vault_test`, `login`, `password` |
-| Airflow | DAG `team_a_pg_vault_test` (`dags/team_a/pg_vault_test.py`), задача `read_test_value` |
+| Vault | `airflow/team_opera/connections/pg_vault_test`: `conn_type=postgres`, `host`, `port`, `schema=vault_test`, `login`, `password` |
+| Airflow | DAG `team_opera_pg_vault_test` (`dags/team_opera/pg_vault_test.py`), задача `read_test_value` |
 | Метабаза Airflow | ничего: в таблице `connection` записи `pg_vault_test` нет |
 
 Пароль пользователя лежит только в `.env` (`VAULT_TEST_PG_PASSWORD`, его
@@ -172,8 +172,8 @@ docker compose --profile local-db up -d --build
 # 2. Соединение pg_vault_test в Vault (vault/init.sh пишет его, если задан VAULT_TEST_PG_PASSWORD)
 docker compose --profile local-db run --rm --no-deps vault-init
 # 3. DAG
-docker compose exec airflow-scheduler airflow dags unpause team_a_pg_vault_test
-docker compose exec airflow-scheduler airflow dags trigger team_a_pg_vault_test
+docker compose exec airflow-scheduler airflow dags unpause team_opera_pg_vault_test
+docker compose exec airflow-scheduler airflow dags trigger team_opera_pg_vault_test
 ```
 
 **Ожидаемый результат** в логе задачи `read_test_value`:
@@ -186,10 +186,10 @@ password: ***
 
 **Как это работает**
 
-1. Политика кластера отправляет задачу из `dags/team_a/` в очередь `team_a`.
-2. Воркер team_a входит в Vault по своей AppRole и вызывает
+1. Политика кластера отправляет задачу из `dags/team_opera/` в очередь `team_opera`.
+2. Воркер team_opera входит в Vault по своей AppRole и вызывает
    `BaseHook.get_connection("pg_vault_test")`. Secrets backend читает
-   `airflow/team_a/connections/pg_vault_test`, и это чтение попадает в аудит-лог Vault.
+   `airflow/team_opera/connections/pg_vault_test`, и это чтение попадает в аудит-лог Vault.
 3. `PostgresHook` подключается под `vault_test_user` и выполняет
    `SELECT value FROM test`.
 4. Пароль соединения Airflow регистрирует как секрет, поэтому в логе он выводится как `***`.
@@ -199,8 +199,8 @@ password: ***
 статических пользователей нужна регулярная ротация: смените
 `VAULT_TEST_PG_PASSWORD` в `.env` и повторите шаги 1–2. В идеале переведите
 пользователя на Database Secrets Engine: на static role (Vault сам меняет
-пароль) или на динамическую роль, как у `pg_team_a`. Команда team_b соединение
-`pg_vault_test` не видит, потому что её политика Vault не пускает в `airflow/team_a/*`.
+пароль) или на динамическую роль, как у `pg_team_opera`. Команда team_mdm соединение
+`pg_vault_test` не видит, потому что её политика Vault не пускает в `airflow/team_opera/*`.
 
 ### Для сравнения: как было до Vault (антипример)
 
@@ -210,15 +210,15 @@ password: ***
 | | До Vault | С Vault |
 |---|---|---|
 | Соединение | `pg_vault_test_metastore` | `pg_vault_test` |
-| Где хранится | таблица `connection` метабазы Airflow | `airflow/team_a/connections/pg_vault_test` в Vault |
-| DAG | `team_a_pg_before_vault` (`dags/team_a/pg_before_vault.py`) | `team_a_pg_vault_test` (`dags/team_a/pg_vault_test.py`) |
-| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только воркер team_a (политика Vault) и администратор секретов team_a |
+| Где хранится | таблица `connection` метабазы Airflow | `airflow/team_opera/connections/pg_vault_test` в Vault |
+| DAG | `team_opera_pg_before_vault` (`dags/team_opera/pg_before_vault.py`) | `team_opera_pg_vault_test` (`dags/team_opera/pg_vault_test.py`) |
+| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только воркер team_opera (политика Vault) и администратор секретов team_opera |
 | Аудит чтения | нет | аудит-лог Vault |
 | Результат DAG-а | `Hello from vault_test! ...` | `Hello from vault_test! ...` |
 
 Код обоих DAG-ов одинаковый, отличается только `conn_id`. Airflow ищет
 соединение по порядку: secrets backend (Vault) → переменные окружения →
-метабаза. Поэтому DAG «до Vault» тоже работает на воркере team_a.
+метабаза. Поэтому DAG «до Vault» тоже работает на воркере team_opera.
 
 Соединение в метабазе создаётся вручную, его нет в `init`-скриптах. Удалить его:
 

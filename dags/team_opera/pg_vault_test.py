@@ -1,8 +1,8 @@
-"""team_a: обычное соединение со статическим пользователем БД, которое хранится в Vault.
+"""team_opera: обычное соединение со статическим пользователем БД, которое хранится в Vault.
 
-Соединение pg_vault_test лежит в Vault (airflow/team_a/connections/pg_vault_test),
+Соединение pg_vault_test лежит в Vault (airflow/team_opera/connections/pg_vault_test),
 а не в метабазе Airflow. В коде DAG-а нет ни логина, ни пароля: их подставляет
-secrets backend воркера team_a. Пароль в логе маскируется (***).
+secrets backend воркера team_opera. Пароль в логе маскируется (***).
 Подготовка БД: scripts/setup_vault_test_db.sh.
 """
 
@@ -14,7 +14,7 @@ from airflow.decorators import dag, task
 
 
 @dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo"])
-def team_a_pg_vault_test():
+def team_opera_pg_vault_test():
     @task
     def read_test_value() -> str:
         from airflow.hooks.base import BaseHook
@@ -35,4 +35,4 @@ def team_a_pg_vault_test():
     read_test_value()
 
 
-team_a_pg_vault_test()
+team_opera_pg_vault_test()

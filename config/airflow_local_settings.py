@@ -3,10 +3,10 @@
 DAG-файл должен лежать в ``dags/<команда>/``. Все задачи такого DAG-а
 принудительно отправляются в Celery-очередь своей команды, которую слушает
 только воркер этой команды со своей AppRole в Vault. Указать в DAG-е чужую
-очередь (``queue="team_b"``) нельзя — политика её перезапишет.
+очередь (``queue="team_mdm"``) нельзя — политика её перезапишет.
 
 Права в UI: DAG видят и запускают только пользователи с ролью своей команды
-(роли ``team_a``/``team_b`` создаёт docker/airflow/init.sh).
+(роли ``team_opera``/``team_mdm`` создаёт docker/airflow/init.sh).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 from airflow.exceptions import AirflowClusterPolicyViolation
 
 DAGS_ROOT = Path("/opt/airflow/dags")
-TEAMS = frozenset({"team_a", "team_b"})
+TEAMS = frozenset({"team_opera", "team_mdm"})
 
 
 def _team_of(fileloc: str) -> str | None:

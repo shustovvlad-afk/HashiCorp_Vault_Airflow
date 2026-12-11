@@ -14,29 +14,29 @@
 | DAG команды A читает секреты команды B | У каждой команды свой воркер, своя AppRole и своя политика Vault. Политика кластера Airflow не даёт отправить задачу в чужую очередь. Попытка чтения чужого секрета заканчивается ответом 403 |
 | Утекли `role_id`/`secret_id` воркера | Вход и токен привязаны к IP воркера (`*_bound_cidrs`). С другого адреса Vault их не примет |
 | Непонятно, кто и когда читал секрет | В Vault включён аудит: каждое обращение пишется в журнал |
-| Все сидят в Airflow админами | Пользователи команд получают роли `team_a`/`team_b`: только свои DAG-и, без доступа к Connections, Variables и чужим DAG-ам |
+| Все сидят в Airflow админами | Пользователи команд получают роли `team_opera`/`team_mdm`: только свои DAG-и, без доступа к Connections, Variables и чужим DAG-ам |
 
 ### Схема
 
 ```
-                 ┌──────────── Vault ────────────┐
-                 │ KV v2  airflow/team_a/...      │
-                 │        airflow/team_b/...      │
-                 │ database/creds/team_a_pg  ─────┼──► ваш PostgreSQL
-                 │ database/creds/team_b_mssql ───┼──► ваш MS SQL
-                 │ AppRole team_a / team_b        │
-                 │ audit.log                      │
-                 └──────▲──────────────▲──────────┘
-       AppRole team_a   │              │  AppRole team_b
-     (IP 172.30.0.101)  │              │  (IP 172.30.0.102)
-┌───────────────────────┴──┐   ┌───────┴──────────────────┐
-│ worker-team-a            │   │ worker-team-b            │
-│ очередь team_a           │   │ очередь team_b           │
+                 ┌────────────── Vault ───────────────┐
+                 │ KV v2  airflow/team_opera/...      │
+                 │        airflow/team_mdm/...        │
+                 │ database/creds/team_opera_pg  ─────┼──► ваш PostgreSQL
+                 │ database/creds/team_mdm_mssql ─────┼──► ваш MS SQL
+                 │ AppRole team_opera / team_mdm      │
+                 │ audit.log                          │
+                 └──────▲──────────────────▲──────────┘
+  AppRole team_opera    │                  │  AppRole team_mdm
+     (IP 172.30.0.101)  │                  │  (IP 172.30.0.102)
+┌───────────────────────┴──┐   ┌───────────┴──────────────┐
+│ worker-team-opera        │   │ worker-team-mdm          │
+│ очередь team_opera       │   │ очередь team_mdm         │
 └──────────▲───────────────┘   └──────────▲───────────────┘
            │          Redis (Celery)      │
-┌──────────┴──────────────────────────────┴───────────────┐
-│ scheduler: DAG из dags/team_a/ → очередь team_a,         │
-│            DAG из dags/team_b/ → очередь team_b          │
+┌──────────┴──────────────────────────────┴────────────────┐
+│ scheduler: DAG из dags/team_opera/ → очередь team_opera, │
+│            DAG из dags/team_mdm/   → очередь team_mdm    │
 │ webserver: без доступа к Vault                           │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -52,7 +52,7 @@
 | `lib/vault_team_backend/` | Secrets backend: штатный `VaultBackend` + AppRole из файлов + динамические учётки БД |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а определяет очередь и права в UI |
 | `docker/airflow/` | Образ Airflow (+ провайдер MS SQL) и инициализация ролей и пользователей |
-| `dags/team_a/`, `dags/team_b/` | Демо-DAG-и |
+| `dags/team_opera/`, `dags/team_mdm/` | Демо-DAG-и |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос существующих соединений из Airflow в Vault |
 
@@ -107,7 +107,7 @@ docker compose --profile local-db up -d --build
 docker compose logs vault-init
 ```
 
-Должны быть строки `динамическая роль team_a_pg` и `динамическая роль team_b_mssql`.
+Должны быть строки `динамическая роль team_opera_pg` и `динамическая роль team_mdm_mssql`.
 Если вместо них `ВНИМАНИЕ: не удалось подключиться`, проверьте `PG_*`/`MSSQL_*`
 и доступность баз из Docker, затем перезапустите настройку:
 
@@ -122,14 +122,14 @@ docker compose up -d vault-init
 | Логин | Пароль | Что видит |
 |---|---|---|
 | `admin` | `AIRFLOW_ADMIN_PASSWORD` из `.env` | всё |
-| `team_a` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_a_*` |
-| `team_b` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_b_*` |
+| `team_opera` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_opera_*` |
+| `team_mdm` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_mdm_*` |
 
 DAG-и появляются в списке примерно через минуту после запуска. Включите и
 запустите их в UI или из консоли:
 
 ```bash
-for d in team_a_pg_dynamic_demo team_a_cross_team_attempt team_b_mssql_dynamic_demo; do
+for d in team_opera_pg_dynamic_demo team_opera_cross_team_attempt team_mdm_mssql_dynamic_demo; do
   docker compose exec airflow-scheduler airflow dags unpause $d
   docker compose exec airflow-scheduler airflow dags trigger $d
 done
@@ -137,14 +137,14 @@ done
 
 Что будет в логах задач:
 
-- `team_a_pg_dynamic_demo.show_masking`: `password: ***`, `api_token: ***`,
-  логин вида `v-approle-team_a_p-...`.
-- `team_a_pg_dynamic_demo.query_postgres`:
-  `Подключились как v-approle-team_a_p-... учётка действует до <через 5 минут>`.
-- `team_a_cross_team_attempt`: задача пытается прочитать секреты team_b и уйти
-  в очередь `team_b`. Она **успешна**, если доступа нет:
-  `OK: соединение mssql_team_b недоступно`, `OK: Vault ответил 403 Forbidden`.
-- `team_b_mssql_dynamic_demo`: то же для MS SQL и статического HTTP-соединения.
+- `team_opera_pg_dynamic_demo.show_masking`: `password: ***`, `api_token: ***`,
+  логин вида `v-approle-team_ope-...`.
+- `team_opera_pg_dynamic_demo.query_postgres`:
+  `Подключились как v-approle-team_ope-... учётка действует до <через 5 минут>`.
+- `team_opera_cross_team_attempt`: задача пытается прочитать секреты team_mdm и уйти
+  в очередь `team_mdm`. Она **успешна**, если доступа нет:
+  `OK: соединение mssql_team_mdm недоступно`, `OK: Vault ответил 403 Forbidden`.
+- `team_mdm_mssql_dynamic_demo`: то же для MS SQL и статического HTTP-соединения.
 
 ### 4. Проверка критериев готовности
 
@@ -155,14 +155,14 @@ done
 ```
 1. В метабазе Airflow нет паролей соединений
   [OK]   соединений с паролями: 0
-2. Воркер team_a видит свои секреты и не видит секреты team_b
+2. Воркер team_opera видит свои секреты и не видит секреты team_mdm
   [OK]   свой секрет читается
-  [OK]   KV team_b: 403 Forbidden
-  [OK]   учётки БД team_b: 403 Forbidden
+  [OK]   KV team_mdm: 403 Forbidden
+  [OK]   учётки БД team_mdm: 403 Forbidden
 3. Украденные role_id/secret_id не работают с другого адреса
-  [OK]   вход по AppRole team_a с чужого IP отклонён
+  [OK]   вход по AppRole team_opera с чужого IP отклонён
 4. Динамические учётки БД с коротким TTL
-  [OK]   PostgreSQL team_a: TTL 300s
+  [OK]   PostgreSQL team_opera: TTL 300s
 5. Пароли в логах задач замаскированы
   [OK]   в логах password: *** и нет значений секретов
 6. Обращения к секретам пишутся в аудит Vault
@@ -189,14 +189,14 @@ Vault в dev-режиме хранит данные в памяти, поэто�
 ### Добавить секрет команде
 
 Администратор секретов команды входит в Vault (UI: http://localhost:8200,
-метод **Username**, пользователи `team_a_admin` / `team_b_admin`, пароль
+метод **Username**, пользователи `team_opera_admin` / `team_mdm_admin`, пароль
 `VAULT_TEAM_ADMIN_PASSWORD`) и создаёт секрет в своей папке.
 Чужие папки ему недоступны.
 
 Обычное соединение (`conn_id` = имя секрета):
 
 ```bash
-vault kv put airflow/team_a/connections/my_api \
+vault kv put airflow/team_opera/connections/my_api \
   conn_type=http host=api.example.com login=svc password='...'
 ```
 
@@ -204,15 +204,15 @@ vault kv put airflow/team_a/connections/my_api \
 указывается роль Database Secrets Engine:
 
 ```bash
-vault kv put airflow/team_a/connections/my_pg \
+vault kv put airflow/team_opera/connections/my_pg \
   conn_type=postgres host=db.example.com port=5432 schema=sales \
-  vault_dynamic_role=team_a_pg
+  vault_dynamic_role=team_opera_pg
 ```
 
 Переменная (`Variable.get("my_token")`):
 
 ```bash
-vault kv put airflow/team_a/variables/my_token value='...'
+vault kv put airflow/team_opera/variables/my_token value='...'
 ```
 
 В DAG-ах ничего менять не нужно: `BaseHook.get_connection("my_pg")`,
@@ -223,14 +223,14 @@ vault kv put airflow/team_a/variables/my_token value='...'
 
 ```bash
 T=$(docker compose exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
-      vault login -field=token -method=userpass username=team_a_admin)
+      vault login -field=token -method=userpass username=team_opera_admin)
 ```
 
 ```bash
 docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -e VAULT_TOKEN="$T" \
   --entrypoint python airflow-scheduler /scripts/migrate_connections.py \
-  --team team_a --conn-id my_pg --conn-id my_api \
-  --dynamic-role my_pg=team_a_pg --delete
+  --team team_opera --conn-id my_pg --conn-id my_api \
+  --dynamic-role my_pg=team_opera_pg --delete
 ```
 
 Без `--delete` соединения только копируются, а `--dry-run` показывает, что
@@ -238,11 +238,11 @@ docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -e VAULT_TOKEN="
 
 ### Добавить новую команду (`team_c`)
 
-1. `vault/policies/team_c.hcl` и `team_c-admin.hcl`: по образцу `team_a`.
+1. `vault/policies/team_c.hcl` и `team_c-admin.hcl`: по образцу `team_opera`.
 2. `vault/init.sh`: `setup_approle team_c "$TEAM_C_WORKER_IP"`,
    пользователь `team_c_admin`, роль БД (если нужна).
 3. `docker-compose.yml`: сервис `airflow-worker-team-c` по образцу
-   `airflow-worker-team-a` (очередь `team_c`, свой IP, свой том
+   `airflow-worker-team-opera` (очередь `team_c`, свой IP, свой том
    `approle-team-c`, `connections_path: team_c/connections`).
 4. `config/airflow_local_settings.py`: добавить `team_c` в `TEAMS`.
 5. `docker/airflow/init.sh`: роль и пользователь `team_c`.
@@ -261,8 +261,8 @@ docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -e VAULT_TOKEN="
   `vault write -f database/rotate-root/<имя>`. Тогда пароль `PG_ADMIN_USER` /
   `MSSQL_ADMIN_USER` будет знать только Vault. В песочнице это не делается,
   чтобы не сменить пароль вашей учётки.
-- **Код DAG-ов**: команда, которая может положить файл в `dags/team_a/`,
-  получает доступ к секретам team_a. Поэтому доступ к папкам DAG-ов (Git,
+- **Код DAG-ов**: команда, которая может положить файл в `dags/team_opera/`,
+  получает доступ к секретам team_opera. Поэтому доступ к папкам DAG-ов (Git,
   CODEOWNERS, ревью) должен быть разделён по командам. Свои секреты команда
   по-прежнему может вывести в обход маскирования. Защита здесь в том, что
   пароли БД временные, обращения видны в аудите, а чужие секреты недоступны.

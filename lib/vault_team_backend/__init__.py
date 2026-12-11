@@ -8,10 +8,10 @@
   ``vault_dynamic_role``, логин и пароль не хранятся в KV, а выдаются
   Database Secrets Engine Vault в момент запроса с коротким TTL.
 
-Пример секрета соединения в KV v2 (``airflow/team_a/connections/pg_team_a``)::
+Пример секрета соединения в KV v2 (``airflow/team_opera/connections/pg_team_opera``)::
 
     {"conn_type": "postgres", "host": "db", "port": "5432",
-     "schema": "postgres", "vault_dynamic_role": "team_a_pg"}
+     "schema": "postgres", "vault_dynamic_role": "team_opera_pg"}
 """
 
 from __future__ import annotations

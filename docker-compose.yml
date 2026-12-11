@@ -66,8 +66,8 @@ services:
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
       VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
-      TEAM_A_WORKER_IP: ${TEAM_A_WORKER_IP:-172.30.0.101}
-      TEAM_B_WORKER_IP: ${TEAM_B_WORKER_IP:-172.30.0.102}
+      TEAM_OPERA_WORKER_IP: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
+      TEAM_MDM_WORKER_IP: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
       PG_HOST: ${PG_HOST}
       PG_PORT: ${PG_PORT:-5432}
       PG_DB: ${PG_DB:-postgres}
@@ -85,8 +85,8 @@ services:
       BI_MDM_PG_PASSWORD: ${BI_MDM_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
-      - approle-team-a:/out/team_a
-      - approle-team-b:/out/team_b
+      - approle-team-opera:/out/team_opera
+      - approle-team-mdm:/out/team_mdm
     networks: [sandbox]
     depends_on:
       vault:
@@ -159,25 +159,25 @@ services:
     depends_on: *airflow-deps
     restart: unless-stopped
 
-  airflow-worker-team-a:
+  airflow-worker-team-opera:
     <<: *airflow-common
-    command: celery worker --queues team_a --celery-hostname team_a@%h
+    command: celery worker --queues team_opera --celery-hostname team_opera@%h
     environment:
       <<: [*airflow-env, *team-backend-env]
       AIRFLOW__SECRETS__BACKEND_KWARGS: >-
         {"url": "http://vault:8200", "auth_type": "approle",
          "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
          "mount_point": "airflow", "kv_engine_version": 2,
-         "connections_path": "team_a/connections", "variables_path": "team_a/variables",
+         "connections_path": "team_opera/connections", "variables_path": "team_opera/variables",
          "config_path": null}
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
       - airflow-logs:/opt/airflow/logs
-      - approle-team-a:/run/vault:ro
+      - approle-team-opera:/run/vault:ro
     networks:
       sandbox:
-        ipv4_address: ${TEAM_A_WORKER_IP:-172.30.0.101}
+        ipv4_address: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
     depends_on: &worker-deps
       airflow-init:
         condition: service_completed_successfully
@@ -187,25 +187,25 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  airflow-worker-team-b:
+  airflow-worker-team-mdm:
     <<: *airflow-common
-    command: celery worker --queues team_b --celery-hostname team_b@%h
+    command: celery worker --queues team_mdm --celery-hostname team_mdm@%h
     environment:
       <<: [*airflow-env, *team-backend-env]
       AIRFLOW__SECRETS__BACKEND_KWARGS: >-
         {"url": "http://vault:8200", "auth_type": "approle",
          "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
          "mount_point": "airflow", "kv_engine_version": 2,
-         "connections_path": "team_b/connections", "variables_path": "team_b/variables",
+         "connections_path": "team_mdm/connections", "variables_path": "team_mdm/variables",
          "config_path": null}
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
       - airflow-logs:/opt/airflow/logs
-      - approle-team-b:/run/vault:ro
+      - approle-team-mdm:/run/vault:ro
     networks:
       sandbox:
-        ipv4_address: ${TEAM_B_WORKER_IP:-172.30.0.102}
+        ipv4_address: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
     depends_on: *worker-deps
     restart: unless-stopped
 
@@ -243,7 +243,7 @@ networks:
 
 volumes:
   vault-logs:
-  approle-team-a:
-  approle-team-b:
+  approle-team-opera:
+  approle-team-mdm:
   airflow-db:
   airflow-logs:

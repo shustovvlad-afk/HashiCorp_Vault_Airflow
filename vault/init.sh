@@ -39,72 +39,72 @@ setup_approle() {
   chmod 0400 "$out/role_id" "$out/secret_id"
   log "AppRole $team готова (привязка к $ip)"
 }
-setup_approle team_a "$TEAM_A_WORKER_IP"
-setup_approle team_b "$TEAM_B_WORKER_IP"
+setup_approle team_opera "$TEAM_OPERA_WORKER_IP"
+setup_approle team_mdm "$TEAM_MDM_WORKER_IP"
 
 # Администраторы секретов команд (люди): заводят и меняют секреты только своей команды.
-for team in team_a team_b; do
+for team in team_opera team_mdm; do
   vault write "auth/userpass/users/${team}_admin" \
     password="$VAULT_TEAM_ADMIN_PASSWORD" token_policies="${team}-admin" token_ttl=1h >/dev/null
 done
-log "userpass: team_a_admin, team_b_admin"
+log "userpass: team_opera_admin, team_mdm_admin"
 
 # 5. Секреты команд в KV. В соединениях с vault_dynamic_role нет ни логина, ни пароля.
-vault kv put airflow/team_a/connections/pg_team_a \
+vault kv put airflow/team_opera/connections/pg_team_opera \
   conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema="$PG_DB" \
-  vault_dynamic_role=team_a_pg >/dev/null
+  vault_dynamic_role=team_opera_pg >/dev/null
 # Обычное соединение со статическим пользователем (кейс vault_test, см. AGENTS.md).
 # База и пользователь создаются scripts/setup_vault_test_db.sh.
 if [ -n "${VAULT_TEST_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_a/connections/pg_vault_test \
+  vault kv put airflow/team_opera/connections/pg_vault_test \
     conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=vault_test \
     login="$VAULT_TEST_PG_USER" password="$VAULT_TEST_PG_PASSWORD" >/dev/null
 fi
 # Локальная копия прод-соединения pg_bi_mdm (CLSBINDB02 / bi_mdm_prod_01 / svc_airflow_app).
 # База и пользователь создаются scripts/setup_bi_mdm_db.sh.
 if [ -n "${BI_MDM_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_a/connections/pg_bi_mdm \
+  vault kv put airflow/team_opera/connections/pg_bi_mdm \
     conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_mdm_prod_01 \
     login="$BI_MDM_PG_USER" password="$BI_MDM_PG_PASSWORD" \
     description="Песочница: локальный PostgreSQL в Docker ($PG_HOST:$PG_PORT), база bi_mdm_prod_01, учётка $BI_MDM_PG_USER. Копия прод-коннекта (сервер CLSBINDB02)" >/dev/null
 fi
-vault kv put airflow/team_a/variables/api_token value="team-a-sandbox-token-1234567890" >/dev/null
+vault kv put airflow/team_opera/variables/api_token value="team-opera-sandbox-token-1234567890" >/dev/null
 
-vault kv put airflow/team_b/connections/mssql_team_b \
+vault kv put airflow/team_mdm/connections/mssql_team_mdm \
   conn_type=mssql host="$MSSQL_HOST" port="$MSSQL_PORT" schema="$MSSQL_DB" \
-  vault_dynamic_role=team_b_mssql >/dev/null
-vault kv put airflow/team_b/connections/http_team_b \
-  conn_type=http host=api.example.com login=svc_team_b password="team-b-static-password-0987" >/dev/null
-vault kv put airflow/team_b/variables/api_token value="team-b-sandbox-token-0987654321" >/dev/null
+  vault_dynamic_role=team_mdm_mssql >/dev/null
+vault kv put airflow/team_mdm/connections/http_team_mdm \
+  conn_type=http host=api.example.com login=svc_team_mdm password="team-mdm-static-password-0987" >/dev/null
+vault kv put airflow/team_mdm/variables/api_token value="team-mdm-sandbox-token-0987654321" >/dev/null
 log "секреты команд записаны в KV airflow/"
 
 # 6. Динамические учётки БД. Если БД недоступна — предупреждаем и продолжаем:
 #    KV-секреты и разграничение работают и без неё.
-if vault write database/config/team_a_pg \
+if vault write database/config/team_opera_pg \
      plugin_name=postgresql-database-plugin \
      connection_url="postgresql://{{username}}:{{password}}@${PG_HOST}:${PG_PORT}/${PG_DB}?sslmode=${PG_SSLMODE:-disable}" \
      username="$PG_ADMIN_USER" password="$PG_ADMIN_PASSWORD" \
-     allowed_roles=team_a_pg >/dev/null; then
-  vault write database/roles/team_a_pg db_name=team_a_pg \
+     allowed_roles=team_opera_pg >/dev/null; then
+  vault write database/roles/team_opera_pg db_name=team_opera_pg \
     creation_statements=@/vault-init/sql/postgres_create.sql \
     default_ttl=5m max_ttl=15m >/dev/null
-  log "PostgreSQL ${PG_HOST}:${PG_PORT}/${PG_DB}: динамическая роль team_a_pg (TTL 5m, max 15m)"
+  log "PostgreSQL ${PG_HOST}:${PG_PORT}/${PG_DB}: динамическая роль team_opera_pg (TTL 5m, max 15m)"
 else
-  log "ВНИМАНИЕ: не удалось подключиться к PostgreSQL ${PG_HOST}:${PG_PORT} — динамические учётки team_a недоступны"
+  log "ВНИМАНИЕ: не удалось подключиться к PostgreSQL ${PG_HOST}:${PG_PORT} — динамические учётки team_opera недоступны"
 fi
 
 sed "s/__MSSQL_DB__/${MSSQL_DB}/" /vault-init/sql/mssql_create.sql > /tmp/mssql_create.sql
-if vault write database/config/team_b_mssql \
+if vault write database/config/team_mdm_mssql \
      plugin_name=mssql-database-plugin \
      connection_url="sqlserver://{{username}}:{{password}}@${MSSQL_HOST}:${MSSQL_PORT}" \
      username="$MSSQL_ADMIN_USER" password="$MSSQL_ADMIN_PASSWORD" \
-     allowed_roles=team_b_mssql >/dev/null; then
-  vault write database/roles/team_b_mssql db_name=team_b_mssql \
+     allowed_roles=team_mdm_mssql >/dev/null; then
+  vault write database/roles/team_mdm_mssql db_name=team_mdm_mssql \
     creation_statements=@/tmp/mssql_create.sql \
     default_ttl=5m max_ttl=15m >/dev/null
-  log "MS SQL ${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}: динамическая роль team_b_mssql (TTL 5m, max 15m)"
+  log "MS SQL ${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}: динамическая роль team_mdm_mssql (TTL 5m, max 15m)"
 else
-  log "ВНИМАНИЕ: не удалось подключиться к MS SQL ${MSSQL_HOST}:${MSSQL_PORT} — динамические учётки team_b недоступны"
+  log "ВНИМАНИЕ: не удалось подключиться к MS SQL ${MSSQL_HOST}:${MSSQL_PORT} — динамические учётки team_mdm недоступны"
 fi
 
 log "готово"
