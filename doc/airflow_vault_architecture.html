@@ -1,14 +1,28 @@
 <!DOCTYPE html>
 <html lang="ru">
+
 <head>
-<meta charset="utf-8">
-<title>Airflow + Vault Архитектура</title>
-<!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 7) -->
-<!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
+  <meta charset="utf-8">
+  <title>Airflow + Vault Архитектура</title>
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 8) -->
+  <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
+
 <body>
-<h1>Airflow + Vault Архитектура</h1>
-<h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2><h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3><p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong> (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p><p><img alt="Соединение pg_vault_test_metastore в UI Airflow" height="427px" src="images/pg_vault_test_metastore.png" width="611px"/></p><p><em>Пример такого соединение pg_vault_test_metastore в UI Airflow (Admin → Connections → Edit Connection)</em></p><p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p><h3 id="0388bae4-e357-44a0-8f1f-e83e4e407aab">Как достать пароль</h3><p>Любой, кто может положить DAG в Airflow, получает пароль из чужого соединения одной задачей:</p><pre height="400px" language="python" width="100%"><code class="language-python">import pendulum
+  <h1>Airflow + Vault Архитектура</h1>
+  <h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2>
+  <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3>
+  <p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong>
+    (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p>
+  <p><img alt="image.png" height="559px"
+      src="https://kb.bi.group/doc_files/attachments/content/images/2026/12/11/a9fadfcd745f4fb098d12f19cb8b2848.png"
+      width="859px" /></p>
+  <p><em>Пример такого соединение pg_bi_mdm в UI Airflow (Admin → Connections → Edit Connection)</em></p>
+  <p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое
+    значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p>
+  <h3 id="0388bae4-e357-44a0-8f1f-e83e4e407aab">Как достать пароль</h3>
+  <p>Любой, кто может положить DAG в Airflow, получает пароль из чужого соединения одной задачей:</p>
+  <pre height="400px" language="python" width="100%"><code class="language-python">import pendulum
 from airflow.decorators import dag, task
 from airflow.hooks.base import BaseHook
 
@@ -17,14 +31,73 @@ from airflow.hooks.base import BaseHook
 def leak_password():
     @task
     def leak():
-        conn = BaseHook.get_connection("pg_vault_test_metastore")
+        conn = BaseHook.get_connection("pg_bi_mdm")
         print(conn.password)            # в логе задачи: ***
         print(" ".join(conn.password))  # в логе задачи: пароль по символам
 
     leak()
 
 
-leak_password()</code></pre><p>Маскирование в логах Airflow (<code>[core] hide_sensitive_var_conn_fields</code>) заменяет на <code>***</code> только точное значение пароля. Любое преобразование обходит его: пробелы между символами, разворот строки, base64, запись в файл или отправка во внешнюю систему.</p><p>Другие способы получить тот же пароль:</p><ul><li><p>CLI: <code>airflow connections get &lt;conn_id&gt;</code> и <code>airflow connections export</code>;</p></li><li><p>REST API и UI Airflow для пользователей с правами на Connections;</p></li><li><p>переменные окружения <code>AIRFLOW_CONN_*</code> на воркерах;</p></li><li><p>прямое чтение метабазы. Пароль в ней зашифрован ключом Fernet, но ключ лежит в конфигурации Airflow на том же сервере.</p></li></ul><h3 id="378bba15-d82f-42a1-829c-cc33dac6d3bd">Почему это критично</h3><ul><li><p>Airflow работает на промышленном сервере, и администраторами являются несколько команд.</p></li><li><p>Любой администратор или автор DAG-а может прочитать пароли других команд.</p></li><li><p>Пароли статические и живут долго: однажды утёкший пароль работает до ручной смены.</p></li><li><p>Чтение соединения нигде не фиксируется, поэтому утечку невозможно обнаружить.</p></li></ul><h3 id="22fbb8bb-c74d-4a55-8f5f-4d324e623178">Почему недостаточно просто перенести пароли в Vault</h3><p>Если только переключить Airflow на Vault как Secrets Backend, пароль перестанет храниться в метабазе. Но во время выполнения задачи код DAG-а всё равно получит его в открытом виде и сможет вывести через <code>print()</code>. Поэтому решение сочетает несколько мер:</p><ol><li><p>Пароли хранятся только в Vault, а не в метабазе Airflow.</p></li><li><p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p></li><li><p>Для баз данных выдаются динамические учётные записи с коротким сроком жизни. Выведенный в лог пароль быстро становится бесполезным.</p></li><li><p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.</p></li></ol><h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2><p>Пароли к внешним системам хранятся только в Vault. В Airflow нет ни паролей, ни токена Vault: воркер каждой команды сам входит в Vault под своей ролью AppRole и получает только секреты своей команды.</p><h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3><pre><code class="language-plaintext">                 ┌──────────── Vault ────────────┐
+leak_password()</code></pre>
+  <p>Маскирование в логах Airflow (<code>[core] hide_sensitive_var_conn_fields</code>) заменяет на <code>***</code>
+    только точное значение пароля. Любое преобразование обходит его: пробелы между символами, разворот строки, base64,
+    запись в файл или отправка во внешнюю систему.</p>
+  <p>Другие способы получить тот же пароль:</p>
+  <ul>
+    <li>
+      <p>CLI: <code>airflow connections get &lt;conn_id&gt;</code> и <code>airflow connections export</code>;</p>
+    </li>
+    <li>
+      <p>REST API и UI Airflow для пользователей с правами на Connections;</p>
+    </li>
+    <li>
+      <p>переменные окружения <code>AIRFLOW_CONN_*</code> на воркерах;</p>
+    </li>
+    <li>
+      <p>прямое чтение метабазы. Пароль в ней зашифрован ключом Fernet, но ключ лежит в конфигурации Airflow на том же
+        сервере.</p>
+    </li>
+  </ul>
+  <h3 id="378bba15-d82f-42a1-829c-cc33dac6d3bd">Почему это критично</h3>
+  <ul>
+    <li>
+      <p>Airflow работает на промышленном сервере, и администраторами являются несколько команд.</p>
+    </li>
+    <li>
+      <p>Любой администратор или автор DAG-а может прочитать пароли других команд.</p>
+    </li>
+    <li>
+      <p>Пароли статические и живут долго: однажды утёкший пароль работает до ручной смены.</p>
+    </li>
+    <li>
+      <p>Чтение соединения нигде не фиксируется, поэтому утечку невозможно обнаружить.</p>
+    </li>
+  </ul>
+  <h3 id="22fbb8bb-c74d-4a55-8f5f-4d324e623178">Почему недостаточно просто перенести пароли в Vault</h3>
+  <p>Если только переключить Airflow на Vault как Secrets Backend, пароль перестанет храниться в метабазе. Но во время
+    выполнения задачи код DAG-а всё равно получит его в открытом виде и сможет вывести через <code>print()</code>.
+    Поэтому решение сочетает несколько мер:</p>
+  <ol>
+    <li>
+      <p>Пароли хранятся только в Vault, а не в метабазе Airflow.</p>
+    </li>
+    <li>
+      <p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p>
+    </li>
+    <li>
+      <p>Для баз данных выдаются динамические учётные записи с коротким сроком жизни. Выведенный в лог пароль быстро
+        становится бесполезным.</p>
+    </li>
+    <li>
+      <p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.
+      </p>
+    </li>
+  </ol>
+  <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2>
+  <p>Пароли к внешним системам хранятся только в Vault. В Airflow нет ни паролей, ни токена Vault: воркер каждой команды
+    сам входит в Vault под своей ролью AppRole и получает только секреты своей команды.</p>
+  <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">                 ┌──────────── Vault ────────────┐
                  │ KV v2  airflow/team_a/...      │
                  │        airflow/team_b/...      │
                  │ database/creds/team_a_pg  ─────┼──► PostgreSQL
@@ -42,22 +115,232 @@ leak_password()</code></pre><p>Маскирование в логах Airflow (<
 │ scheduler: DAG из dags/team_a/ → очередь team_a,         │
 │            DAG из dags/team_b/ → очередь team_b          │
 │ webserver и scheduler: без доступа к Vault               │
-└──────────────────────────────────────────────────────────┘</code></pre><h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3><table><tbody><tr><th colspan="1" rowspan="1"><p>Кто</p></th><th colspan="1" rowspan="1"><p>Метод входа</p></th><th colspan="1" rowspan="1"><p>Политика Vault</p></th><th colspan="1" rowspan="1"><p>Что разрешено</p></th></tr><tr><td colspan="1" rowspan="1"><p>Воркер team_a</p></td><td colspan="1" rowspan="1"><p>AppRole <code>team_a</code></p></td><td colspan="1" rowspan="1"><p><code>team_a</code></p></td><td colspan="1" rowspan="1"><p>читать <code>airflow/team_a/*</code>, получать учётки <code>database/creds/team_a_pg</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Воркер team_b</p></td><td colspan="1" rowspan="1"><p>AppRole <code>team_b</code></p></td><td colspan="1" rowspan="1"><p><code>team_b</code></p></td><td colspan="1" rowspan="1"><p>читать <code>airflow/team_b/*</code>, получать учётки <code>database/creds/team_b_mssql</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Администратор секретов команды</p></td><td colspan="1" rowspan="1"><p>логин и пароль (<code>team_a_admin</code>, <code>team_b_admin</code>), в промышленной среде — LDAP или OIDC</p></td><td colspan="1" rowspan="1"><p><code>team_a-admin</code>, <code>team_b-admin</code></p></td><td colspan="1" rowspan="1"><p>создавать, менять и удалять секреты только своей команды</p></td></tr><tr><td colspan="1" rowspan="1"><p>Webserver и scheduler Airflow</p></td><td colspan="1" rowspan="1"><p>не входят в Vault</p></td><td colspan="1" rowspan="1"><p>—</p></td><td colspan="1" rowspan="1"><p>—</p></td></tr></tbody></table><p>Root-токен и статические токены Vault Airflow не получает.</p><h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает соединение</h3><ol><li><p>Scheduler отправляет задачи DAG-а из папки <code>dags/team_a/</code> в очередь <code>team_a</code>. Это делает политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя, политика её перезапишет.</p></li><li><p>Очередь <code>team_a</code> слушает только воркер <code>team_a</code>.</p></li><li><p>Воркер входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с правами <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Vault выдаёт токен с политикой <code>team_a</code> на 15 минут (максимум 1 час).</p></li><li><p>Код DAG-а вызывает <code>BaseHook.get_connection("pg_team_a")</code>. Secrets backend читает секрет <code>airflow/team_a/connections/pg_team_a</code> из KV v2.</p></li><li><p>Если в секрете есть поле <code>vault_dynamic_role</code>, логина и пароля в нём нет. Backend запрашивает временную учётку в Database Secrets Engine: Vault создаёт пользователя в базе на 5 минут (максимум 15) и удаляет его после истечения срока.</p></li><li><p>Пароль регистрируется в маскировщике логов Airflow: <code>print(conn.password)</code> выводит <code>***</code>.</p></li><li><p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p></li></ol><p>Если воркер <code>team_a</code> запросит секрет команды team_b, Vault ответит <code>403 Forbidden</code>.</p><h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3><p>Secrets backend — штатный <code>VaultBackend</code> из <code>apache-airflow-providers-hashicorp</code>, расширенный двумя возможностями: чтение AppRole из файлов и выдача динамических учёток БД по полю <code>vault_dynamic_role</code>. Он подключён только у воркеров команд:</p><pre><code class="language-plaintext">AIRFLOW__SECRETS__BACKEND=vault_team_backend.TeamVaultBackend
+└──────────────────────────────────────────────────────────┘</code></pre>
+  <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
+  <table style="min-width: 100px;">
+    <colgroup>
+      <col style="min-width: 25px;" />
+      <col style="min-width: 25px;" />
+      <col style="min-width: 25px;" />
+      <col style="min-width: 25px;" />
+    </colgroup>
+    <tbody>
+      <tr>
+        <th colspan="1" rowspan="1">
+          <p>Кто</p>
+        </th>
+        <th colspan="1" rowspan="1">
+          <p>Метод входа</p>
+        </th>
+        <th colspan="1" rowspan="1">
+          <p>Политика Vault</p>
+        </th>
+        <th colspan="1" rowspan="1">
+          <p>Что разрешено</p>
+        </th>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Воркер team_a</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>AppRole <code>team_a</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p><code>team_a</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>читать <code>airflow/team_a/*</code>, получать учётки <code>database/creds/team_a_pg</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Воркер team_b</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>AppRole <code>team_b</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p><code>team_b</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>читать <code>airflow/team_b/*</code>, получать учётки <code>database/creds/team_b_mssql</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Администратор секретов команды</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>логин и пароль (<code>team_a_admin</code>, <code>team_b_admin</code>), в промышленной среде — LDAP или OIDC
+          </p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p><code>team_a-admin</code>, <code>team_b-admin</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>создавать, менять и удалять секреты только своей команды</p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Webserver и scheduler Airflow</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>не входят в Vault</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>—</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>—</p>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p>Root-токен и статические токены Vault Airflow не получает.</p>
+  <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает соединение</h3>
+  <ol>
+    <li>
+      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/team_a/</code> в очередь <code>team_a</code>. Это делает
+        политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя,
+        политика её перезапишет.</p>
+    </li>
+    <li>
+      <p>Очередь <code>team_a</code> слушает только воркер <code>team_a</code>.</p>
+    </li>
+    <li>
+      <p>Воркер входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с правами
+        <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Vault выдаёт токен с политикой
+        <code>team_a</code> на 15 минут (максимум 1 час).</p>
+    </li>
+    <li>
+      <p>Код DAG-а вызывает <code>BaseHook.get_connection("pg_team_a")</code>. Secrets backend читает секрет
+        <code>airflow/team_a/connections/pg_team_a</code> из KV v2.</p>
+    </li>
+    <li>
+      <p>Если в секрете есть поле <code>vault_dynamic_role</code>, логина и пароля в нём нет. Backend запрашивает
+        временную учётку в Database Secrets Engine: Vault создаёт пользователя в базе на 5 минут (максимум 15) и удаляет
+        его после истечения срока.</p>
+    </li>
+    <li>
+      <p>Пароль регистрируется в маскировщике логов Airflow: <code>print(conn.password)</code> выводит <code>***</code>.
+      </p>
+    </li>
+    <li>
+      <p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p>
+    </li>
+  </ol>
+  <p>Если воркер <code>team_a</code> запросит секрет команды team_b, Vault ответит <code>403 Forbidden</code>.</p>
+  <h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3>
+  <p>Secrets backend — штатный <code>VaultBackend</code> из <code>apache-airflow-providers-hashicorp</code>, расширенный
+    двумя возможностями: чтение AppRole из файлов и выдача динамических учёток БД по полю
+    <code>vault_dynamic_role</code>. Он подключён только у воркеров команд:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">AIRFLOW__SECRETS__BACKEND=vault_team_backend.TeamVaultBackend
 AIRFLOW__SECRETS__BACKEND_KWARGS={
   "url": "http://vault:8200", "auth_type": "approle",
   "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
   "mount_point": "airflow", "kv_engine_version": 2,
   "connections_path": "team_a/connections", "variables_path": "team_a/variables",
-  "config_path": null}</code></pre><p>Политика воркера team_a:</p><pre><code class="language-plaintext">path "airflow/data/team_a/*" {
+  "config_path": null}</code></pre>
+  <p>Политика воркера team_a:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/team_a/*" {
   capabilities = ["read"]
 }
 path "database/creds/team_a_pg" {
   capabilities = ["read"]
-}</code></pre><p>Роль AppRole воркера:</p><pre><code class="language-plaintext">vault write auth/approle/role/team_a \
+}</code></pre>
+  <p>Роль AppRole воркера:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/team_a \
   token_policies=team_a token_ttl=15m token_max_ttl=1h \
-  token_bound_cidrs=&lt;IP воркера&gt;/32 secret_id_bound_cidrs=&lt;IP воркера&gt;/32</code></pre><h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита учётных данных AppRole</h3><ul><li><p><code>role_id</code> и <code>secret_id</code> лежат в файлах на томе воркера, доступных только пользователю Airflow. В конфигурации, переменных окружения и метабазе Airflow их нет.</p></li><li><p>Вход и выданный токен привязаны к IP воркера (<code>secret_id_bound_cidrs</code>, <code>token_bound_cidrs</code>). Украденные <code>role_id</code> и <code>secret_id</code> с другого адреса не работают.</p></li><li><p>Токен воркера живёт 15 минут, максимум 1 час.</p></li><li><p>В промышленной среде у <code>secret_id</code> должен быть срок жизни и ротация, а доставлять его лучше через Vault Agent (auto-auth и response wrapping) или заменить AppRole на Kubernetes auth.</p></li></ul><h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3><p>DAG кладётся в папку своей команды (<code>dags/team_a/</code>). Код не меняется: <code>BaseHook.get_connection(...)</code>, <code>PostgresHook(postgres_conn_id=...)</code> и <code>Variable.get(...)</code> работают как раньше.</p><pre><code class="language-python">from airflow.providers.postgres.hooks.postgres import PostgresHook
+  token_bound_cidrs=&lt;IP воркера&gt;/32 secret_id_bound_cidrs=&lt;IP воркера&gt;/32</code></pre>
+  <h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита учётных данных AppRole</h3>
+  <ul>
+    <li>
+      <p><code>role_id</code> и <code>secret_id</code> лежат в файлах на томе воркера, доступных только пользователю
+        Airflow. В конфигурации, переменных окружения и метабазе Airflow их нет.</p>
+    </li>
+    <li>
+      <p>Вход и выданный токен привязаны к IP воркера (<code>secret_id_bound_cidrs</code>,
+        <code>token_bound_cidrs</code>). Украденные <code>role_id</code> и <code>secret_id</code> с другого адреса не
+        работают.</p>
+    </li>
+    <li>
+      <p>Токен воркера живёт 15 минут, максимум 1 час.</p>
+    </li>
+    <li>
+      <p>В промышленной среде у <code>secret_id</code> должен быть срок жизни и ротация, а доставлять его лучше через
+        Vault Agent (auto-auth и response wrapping) или заменить AppRole на Kubernetes auth.</p>
+    </li>
+  </ul>
+  <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3>
+  <p>DAG кладётся в папку своей команды (<code>dags/team_a/</code>). Код не меняется:
+    <code>BaseHook.get_connection(...)</code>, <code>PostgresHook(postgres_conn_id=...)</code> и
+    <code>Variable.get(...)</code> работают как раньше.</p>
+  <pre height="400px" language="python" width="100%"><code class="language-python">from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 row = PostgresHook(postgres_conn_id="pg_team_a").get_first("SELECT current_user")
-# current_user: v-approle-team_a_p-..., временная учётка на 5 минут</code></pre><p>Пользователи команд в UI Airflow получают роли <code>team_a</code> или <code>team_b</code>: видят только DAG-и своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной команды.</p><h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3><table><tbody><tr><th colspan="1" rowspan="1"><p>Было</p></th><th colspan="1" rowspan="1"><p>Стало</p></th></tr><tr><td colspan="1" rowspan="1"><p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p></td><td colspan="1" rowspan="1"><p>Соединения хранятся в Vault (KV v2), в таблице <code>connection</code> паролей нет</p></td></tr><tr><td colspan="1" rowspan="1"><p>Любой автор DAG-а читает пароли других команд</p></td><td colspan="1" rowspan="1"><p>У каждой команды свой воркер, своя AppRole и своя политика. Чужой секрет — <code>403 Forbidden</code></p></td></tr><tr><td colspan="1" rowspan="1"><p><code>print(conn.password)</code> выводит пароль</p></td><td colspan="1" rowspan="1"><p>В логе <code>***</code>. Пароль, выведенный в обход маскирования, через 5–15 минут перестаёт работать</p></td></tr><tr><td colspan="1" rowspan="1"><p>Пароли статические и живут долго</p></td><td colspan="1" rowspan="1"><p>Учётки БД создаются на время задачи. Статические секреты регулярно меняются</p></td></tr><tr><td colspan="1" rowspan="1"><p>Чтение пароля нигде не фиксируется</p></td><td colspan="1" rowspan="1"><p>Каждое обращение к секрету записано в аудит-лог Vault</p></td></tr></tbody></table>
+# current_user: v-approle-team_a_p-..., временная учётка на 5 минут</code></pre>
+  <p>Пользователи команд в UI Airflow получают роли <code>team_a</code> или <code>team_b</code>: видят только DAG-и
+    своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной
+    команды.</p>
+  <h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3>
+  <table style="min-width: 50px;">
+    <colgroup>
+      <col style="min-width: 25px;" />
+      <col style="min-width: 25px;" />
+    </colgroup>
+    <tbody>
+      <tr>
+        <th colspan="1" rowspan="1">
+          <p>Было</p>
+        </th>
+        <th colspan="1" rowspan="1">
+          <p>Стало</p>
+        </th>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>Соединения хранятся в Vault (KV v2), в таблице <code>connection</code> паролей нет</p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Любой автор DAG-а читает пароли других команд</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>У каждой команды свой воркер, своя AppRole и своя политика. Чужой секрет — <code>403 Forbidden</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p><code>print(conn.password)</code> выводит пароль</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>В логе <code>***</code>. Пароль, выведенный в обход маскирования, через 5–15 минут перестаёт работать</p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Пароли статические и живут долго</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>Учётки БД создаются на время задачи. Статические секреты регулярно меняются</p>
+        </td>
+      </tr>
+      <tr>
+        <td colspan="1" rowspan="1">
+          <p>Чтение пароля нигде не фиксируется</p>
+        </td>
+        <td colspan="1" rowspan="1">
+          <p>Каждое обращение к секрету записано в аудит-лог Vault</p>
+        </td>
+      </tr>
+    </tbody>
+  </table>
 </body>
+
 </html>
