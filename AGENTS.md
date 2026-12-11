@@ -102,6 +102,7 @@ Airflow: достаточно вывести его в лог через `print(
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
 | `scripts/setup_vault_test_db.sh`, `dags/team_opera/pg_vault_test.py` | Кейс «обычное соединение со статическим пользователем» (см. ниже) |
 | `scripts/setup_bi_mdm_db.sh` | Соединение `pg_bi_mdm` (`airflow/team_opera/connections/pg_bi_mdm`): локальная копия прод-коннекта CLSBINDB02 / `bi_mdm_prod_01` / `svc_airflow_app`, пароль `BI_MDM_PG_PASSWORD` в `.env` |
+| `scripts/setup_team_tables.sh`, `dags/<team>/pg_own_table.py` | Таблицы команд в базе `bi_teams`: `opera.opera_data` (учётка `opera_reader`, соединение `pg_opera`) и `mdm.mdm_data` (`mdm_reader`, `pg_mdm`). Каждая учётка читает только свою таблицу; соединения только в Vault своей команды |
 | `dags/team_opera/pg_before_vault.py` | Антипример «как было до Vault»: то же соединение в метабазе Airflow |
 
 Проверка после изменений:

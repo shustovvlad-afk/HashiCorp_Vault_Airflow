@@ -83,6 +83,10 @@ services:
       VAULT_TEST_PG_PASSWORD: ${VAULT_TEST_PG_PASSWORD:-}
       BI_MDM_PG_USER: ${BI_MDM_PG_USER:-svc_airflow_app}
       BI_MDM_PG_PASSWORD: ${BI_MDM_PG_PASSWORD:-}
+      OPERA_PG_USER: ${OPERA_PG_USER:-opera_reader}
+      OPERA_PG_PASSWORD: ${OPERA_PG_PASSWORD:-}
+      MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
+      MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
       - approle-team-opera:/out/team_opera

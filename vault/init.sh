@@ -68,6 +68,14 @@ if [ -n "${BI_MDM_PG_PASSWORD:-}" ]; then
     login="$BI_MDM_PG_USER" password="$BI_MDM_PG_PASSWORD" \
     description="Песочница: локальный PostgreSQL в Docker ($PG_HOST:$PG_PORT), база bi_mdm_prod_01, учётка $BI_MDM_PG_USER. Копия прод-коннекта (сервер CLSBINDB02)" >/dev/null
 fi
+# Таблицы команд в базе bi_teams (scripts/setup_team_tables.sh): у каждой команды
+# своя учётка с SELECT только на свою таблицу.
+if [ -n "${OPERA_PG_PASSWORD:-}" ]; then
+  vault kv put airflow/team_opera/connections/pg_opera \
+    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
+    login="$OPERA_PG_USER" password="$OPERA_PG_PASSWORD" \
+    description="Песочница: локальный PostgreSQL, база bi_teams, таблица opera.opera_data (только чтение)" >/dev/null
+fi
 vault kv put airflow/team_opera/variables/api_token value="team-opera-sandbox-token-1234567890" >/dev/null
 
 vault kv put airflow/team_mdm/connections/mssql_team_mdm \
@@ -75,6 +83,12 @@ vault kv put airflow/team_mdm/connections/mssql_team_mdm \
   vault_dynamic_role=team_mdm_mssql >/dev/null
 vault kv put airflow/team_mdm/connections/http_team_mdm \
   conn_type=http host=api.example.com login=svc_team_mdm password="team-mdm-static-password-0987" >/dev/null
+if [ -n "${MDM_PG_PASSWORD:-}" ]; then
+  vault kv put airflow/team_mdm/connections/pg_mdm \
+    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
+    login="$MDM_PG_USER" password="$MDM_PG_PASSWORD" \
+    description="Песочница: локальный PostgreSQL, база bi_teams, таблица mdm.mdm_data (только чтение)" >/dev/null
+fi
 vault kv put airflow/team_mdm/variables/api_token value="team-mdm-sandbox-token-0987654321" >/dev/null
 log "секреты команд записаны в KV airflow/"
 

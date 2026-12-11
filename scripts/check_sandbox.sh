@@ -68,6 +68,24 @@ echo "6. Обращения к секретам пишутся в аудит Vau
 n=$(dc exec -T vault sh -c 'grep -c "\"path\":\"airflow/data/team_" /vault/logs/audit.log' 2>/dev/null || echo 0)
 [[ "${n:-0}" -gt 0 ]] && ok "записей об чтении секретов команд: $n" || bad "в аудит-логе нет обращений к airflow/data/team_*"
 
+echo "7. Учётки команд в PostgreSQL читают только свою таблицу (bi_teams)"
+probe='
+import logging, sys; logging.disable(logging.CRITICAL)
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+conn, own, other = sys.argv[1:]
+h = PostgresHook(postgres_conn_id=conn)
+for name, table in (("own", own), ("other", other)):
+    try: h.get_first("SELECT 1 FROM %s LIMIT 1" % table); print(name + ":read")
+    except Exception as e: print(name + ":" + type(e).__name__)
+'
+for spec in "team_opera pg_opera opera.opera_data mdm.mdm_data" "team_mdm pg_mdm mdm.mdm_data opera.opera_data"; do
+  set -- $spec
+  out=$(dc exec -T "airflow-worker-${1//_/-}" python -c "$probe" "$2" "$3" "$4" 2>&1)
+  grep -q "own:read" <<<"$out" && grep -q "other:InsufficientPrivilege" <<<"$out" \
+    && ok "$1 ($2): читает $3, к $4 нет доступа" \
+    || bad "$1 ($2): $(tr '\n' ' ' <<<"$out" | tail -c 300) — выполните scripts/setup_team_tables.sh и vault-init"
+done
+
 echo
 echo "Итого: OK=$PASS FAIL=$FAIL"
 [[ $FAIL -eq 0 ]]

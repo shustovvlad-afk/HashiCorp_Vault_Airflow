@@ -145,6 +145,11 @@ done
   в очередь `team_mdm`. Она **успешна**, если доступа нет:
   `OK: соединение mssql_team_mdm недоступно`, `OK: Vault ответил 403 Forbidden`.
 - `team_mdm_mssql_dynamic_demo`: то же для MS SQL и статического HTTP-соединения.
+- `team_opera_pg_own_table` / `team_mdm_pg_own_table` (нужен
+  `./scripts/setup_team_tables.sh`, затем `docker compose --profile local-db run --rm --no-deps vault-init`):
+  в базе `bi_teams` каждая команда читает свою таблицу (`opera.opera_data` / `mdm.mdm_data`)
+  своей учёткой из Vault (`pg_opera` / `pg_mdm`). Задача `check_isolation` успешна, если
+  чужая таблица отвечает `permission denied for schema …`, а соединение чужой команды не найдено.
 
 ### 4. Проверка критериев готовности
 
