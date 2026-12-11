@@ -1,0 +1,91 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="airflow-vault-to-be" name="To be: авторизация через Vault">
+    <mxGraphModel dx="1200" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Vault -->
+        <mxCell id="vault" value="&lt;b&gt;HashiCorp Vault&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;verticalAlign=top;align=center;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="240" y="20" width="440" height="300" as="geometry" />
+        </mxCell>
+        <mxCell id="kv" value="&lt;b&gt;KV v2&lt;/b&gt; airflow/&lt;br&gt;team_opera/connections, team_opera/variables&lt;br&gt;team_mdm/connections, team_mdm/variables" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="260" y="55" width="400" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="db_opera" value="database/creds/&lt;b&gt;team_opera_pg&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="260" y="125" width="400" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="db_mdm" value="database/creds/&lt;b&gt;team_mdm_mssql&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="260" y="165" width="400" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="approle_opera" value="AppRole &lt;b&gt;team_opera&lt;/b&gt;&lt;br&gt;политика team_opera" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="260" y="255" width="195" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="approle_mdm" value="AppRole &lt;b&gt;team_mdm&lt;/b&gt;&lt;br&gt;политика team_mdm" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="465" y="255" width="195" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="audit" value="Audit device: audit.log" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="260" y="205" width="400" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- Databases -->
+        <mxCell id="pg" value="PostgreSQL" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="760" y="105" width="110" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="mssql" value="MS SQL" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="760" y="185" width="110" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="e_pg" value="временная учётка&lt;br&gt;TTL 5 мин (макс. 15)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="db_opera" target="pg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mssql" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;fontSize=10;" edge="1" parent="1" source="db_mdm" target="mssql">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Workers -->
+        <mxCell id="w_opera" value="&lt;b&gt;worker-team-opera&lt;/b&gt;&lt;br&gt;слушает очередь team_opera&lt;br&gt;role_id / secret_id в файлах 0400" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="120" y="400" width="260" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="w_mdm" value="&lt;b&gt;worker-team-mdm&lt;/b&gt;&lt;br&gt;слушает очередь team_mdm&lt;br&gt;role_id / secret_id в файлах 0400" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="540" y="400" width="260" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="e_w_opera" value="вход по AppRole team_opera&lt;br&gt;токен 15 мин (макс. 1 ч)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="w_opera" target="approle_opera">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_w_mdm" value="вход по AppRole team_mdm&lt;br&gt;токен 15 мин (макс. 1 ч)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="w_mdm" target="approle_mdm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Redis -->
+        <mxCell id="redis" value="&lt;b&gt;Redis (Celery)&lt;/b&gt;&lt;br&gt;очереди team_opera, team_mdm" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="330" y="540" width="260" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="e_r_opera" value="очередь team_opera" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=10;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" source="redis" target="w_opera">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_r_mdm" value="очередь team_mdm" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;fontSize=10;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" source="redis" target="w_mdm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Scheduler and webserver -->
+        <mxCell id="scheduler" value="&lt;b&gt;scheduler&lt;/b&gt;&lt;br&gt;DAG из dags/team_opera/ → очередь team_opera&lt;br&gt;DAG из dags/team_mdm/ → очередь team_mdm&lt;br&gt;&lt;i&gt;(cluster policy, airflow_local_settings.py)&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="280" y="660" width="360" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="webserver" value="&lt;b&gt;webserver&lt;/b&gt;&lt;br&gt;роли team_opera / team_mdm,&lt;br&gt;без доступа к Connections" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="700" y="670" width="220" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="e_s_r" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;" edge="1" parent="1" source="scheduler" target="redis">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="note_novault" value="webserver и scheduler&lt;br&gt;не входят в Vault" style="shape=note;whiteSpace=wrap;html=1;size=14;fillColor=#ffffff;strokeColor=#999999;fontSize=11;fontColor=#555555;" vertex="1" parent="1">
+          <mxGeometry x="40" y="670" width="170" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Isolation note -->
+        <mxCell id="note_403" value="Запрос воркера team_opera к секретам team_mdm → &lt;b&gt;403 Forbidden&lt;/b&gt;" style="shape=note;whiteSpace=wrap;html=1;size=14;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;fontColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="720" y="290" width="230" height="50" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
