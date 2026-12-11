@@ -60,6 +60,14 @@ if [ -n "${VAULT_TEST_PG_PASSWORD:-}" ]; then
     conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=vault_test \
     login="$VAULT_TEST_PG_USER" password="$VAULT_TEST_PG_PASSWORD" >/dev/null
 fi
+# Локальная копия прод-соединения pg_bi_mdm (CLSBINDB02 / bi_mdm_prod_01 / svc_airflow_app).
+# База и пользователь создаются scripts/setup_bi_mdm_db.sh.
+if [ -n "${BI_MDM_PG_PASSWORD:-}" ]; then
+  vault kv put airflow/team_a/connections/pg_bi_mdm \
+    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_mdm_prod_01 \
+    login="$BI_MDM_PG_USER" password="$BI_MDM_PG_PASSWORD" \
+    description="Песочница: локальный PostgreSQL в Docker ($PG_HOST:$PG_PORT), база bi_mdm_prod_01, учётка $BI_MDM_PG_USER. Копия прод-коннекта (сервер CLSBINDB02)" >/dev/null
+fi
 vault kv put airflow/team_a/variables/api_token value="team-a-sandbox-token-1234567890" >/dev/null
 
 vault kv put airflow/team_b/connections/mssql_team_b \

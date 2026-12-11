@@ -81,6 +81,8 @@ services:
       MSSQL_ADMIN_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
       VAULT_TEST_PG_USER: ${VAULT_TEST_PG_USER:-vault_test_user}
       VAULT_TEST_PG_PASSWORD: ${VAULT_TEST_PG_PASSWORD:-}
+      BI_MDM_PG_USER: ${BI_MDM_PG_USER:-svc_airflow_app}
+      BI_MDM_PG_PASSWORD: ${BI_MDM_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
       - approle-team-a:/out/team_a

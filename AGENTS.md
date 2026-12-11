@@ -101,6 +101,7 @@ Airflow: достаточно вывести его в лог через `print(
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
 | `scripts/setup_vault_test_db.sh`, `dags/team_a/pg_vault_test.py` | Кейс «обычное соединение со статическим пользователем» (см. ниже) |
+| `scripts/setup_bi_mdm_db.sh` | Соединение `pg_bi_mdm` (`airflow/team_a/connections/pg_bi_mdm`): локальная копия прод-коннекта CLSBINDB02 / `bi_mdm_prod_01` / `svc_airflow_app`, пароль `BI_MDM_PG_PASSWORD` в `.env` |
 | `dags/team_a/pg_before_vault.py` | Антипример «как было до Vault»: то же соединение в метабазе Airflow |
 
 Проверка после изменений:
