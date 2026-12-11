@@ -4,12 +4,13 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 9) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 12) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
 <body>
   <h1>Airflow + Vault Архитектура</h1>
+  <p></p><div class="table-of-contents" data-toc-items='[{"text":"Контекст проблемы","id":"d617fe0b-7656-4e28-803b-40acf594c095","level":2,"children":[{"text":"As is","id":"accb1b17-876c-4af3-8de8-b44a2cd368c0","level":3,"children":[]},{"text":"Как достать пароль","id":"0388bae4-e357-44a0-8f1f-e83e4e407aab","level":3,"children":[]},{"text":"Почему это критично","id":"378bba15-d82f-42a1-829c-cc33dac6d3bd","level":3,"children":[]},{"text":"Почему недостаточно просто перенести пароли в Vault","id":"22fbb8bb-c74d-4a55-8f5f-4d324e623178","level":3,"children":[]}]},{"text":"To be: авторизация через Vault","id":"1cb40b20-82a3-4654-8e58-a4f66307315d","level":2,"children":[{"text":"Команды в Vault","id":"19da5131-a24a-418b-a5a3-3a462d423ed7","level":3,"children":[]},{"text":"Схема","id":"86b13cea-c0ea-48db-8086-d46a5716691f","level":3,"children":[]},{"text":"Кто и как входит в Vault","id":"3ffabd36-385b-49d5-8795-391c510d45d0","level":3,"children":[]},{"text":"Как задача получает соединение","id":"ddc777c9-9027-460d-86c3-fa3df24232d0","level":3,"children":[]},{"text":"Настройка воркера","id":"e930da19-60f7-4c14-86b4-06bee6e724e8","level":3,"children":[]},{"text":"Защита учётных данных AppRole","id":"d5ab92c9-fd2c-4979-8517-eb108aee3aef","level":3,"children":[]},{"text":"Что меняется для авторов DAG-ов","id":"f31e33e7-de6a-4265-863d-05e4d4e1a065","level":3,"children":[]},{"text":"Как это закрывает проблемы As is","id":"22e160af-abe5-4863-8937-5ec093dce1d1","level":3,"children":[]}]}]'><h2>Содержание:</h2></div><p></p>
   <h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2>
   <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3>
   <p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong>
@@ -96,32 +97,15 @@ leak_password()</code></pre>
   <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2>
   <p>Пароли к внешним системам хранятся только в Vault. В Airflow нет ни паролей, ни токена Vault: воркер каждой команды
     сам входит в Vault под своей ролью AppRole и получает только секреты своей команды.</p>
-  <h3>Команды в Vault</h3>
+  <h3 id="19da5131-a24a-418b-a5a3-3a462d423ed7">Команды в Vault</h3>
   <p>В Vault заведены две команды: команда MDM и команда Opera. Секреты каждой команды лежат в отдельной папке
     хранилища KV v2 <code>airflow</code>: <code>airflow/team_mdm/</code> и <code>airflow/team_opera/</code>.
     Каждая команда читает и изменяет только свою папку.</p>
   <p><img alt="Папки команд team_mdm и team_opera в хранилище airflow в UI Vault" src="images/vault_teams.png"
       width="621px" height="370px"></p>
   <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">                 ┌───────────── Vault ──────────────┐
-                 │ KV v2  airflow/team_opera/...    │
-                 │        airflow/team_mdm/...      │
-                 │ database/creds/team_opera_pg ────┼──► PostgreSQL
-                 │ database/creds/team_mdm_mssql ───┼──► MS SQL
-                 │ AppRole team_opera / team_mdm    │
-                 │ audit.log                        │
-                 └──────▲──────────────▲────────────┘
-    AppRole team_opera  │              │  AppRole team_mdm
-┌───────────────────────┴──┐   ┌───────┴──────────────────┐
-│ worker-team-opera        │   │ worker-team-mdm          │
-│ очередь team_opera       │   │ очередь team_mdm         │
-└──────────▲───────────────┘   └────────────▲─────────────┘
-           │        Redis (Celery)          │
-┌──────────┴────────────────────────────────┴──────────────┐
-│ scheduler: DAG из dags/team_opera/ → очередь team_opera, │
-│            DAG из dags/team_mdm/ → очередь team_mdm      │
-│ webserver и scheduler: без доступа к Vault               │
-└──────────────────────────────────────────────────────────┘</code></pre>
+  <p><img alt="Схема: Airflow и Vault, воркеры team_opera и team_mdm" src="images/airflow_vault_architecture.png"
+      width="900px" height="718px"></p>
   <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
   <table style="min-width: 100px;">
     <colgroup>

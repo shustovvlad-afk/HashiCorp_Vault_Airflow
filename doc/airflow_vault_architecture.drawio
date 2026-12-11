@@ -35,11 +35,15 @@
         <mxCell id="mssql" value="MS SQL" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="1">
           <mxGeometry x="760" y="185" width="110" height="60" as="geometry" />
         </mxCell>
-        <mxCell id="e_pg" value="временная учётка&lt;br&gt;TTL 5 мин (макс. 15)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="db_opera" target="pg">
+        <mxCell id="e_pg" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#6c8ebf;fontSize=10;" edge="1" parent="1" source="db_opera" target="pg">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="e_mssql" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#82b366;fontSize=10;" edge="1" parent="1" source="db_mdm" target="mssql">
           <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="db_note" value="временные учётки БД:&lt;br&gt;TTL 5 мин (макс. 15),&lt;br&gt;удаляются после истечения" style="text;html=1;align=center;verticalAlign=middle;fontSize=11;fontColor=#555555;" vertex="1" parent="1">
+          <mxGeometry x="730" y="250" width="170" height="50" as="geometry" />
         </mxCell>
 
         <!-- Workers -->
@@ -83,7 +87,7 @@
 
         <!-- Isolation note -->
         <mxCell id="note_403" value="Запрос воркера team_opera к секретам team_mdm → &lt;b&gt;403 Forbidden&lt;/b&gt;" style="shape=note;whiteSpace=wrap;html=1;size=14;fillColor=#ffffff;strokeColor=#b85450;fontSize=11;fontColor=#b85450;" vertex="1" parent="1">
-          <mxGeometry x="720" y="290" width="230" height="50" as="geometry" />
+          <mxGeometry x="720" y="320" width="230" height="50" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>
