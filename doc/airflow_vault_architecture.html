@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 8) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 9) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
@@ -96,24 +96,30 @@ leak_password()</code></pre>
   <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2>
   <p>Пароли к внешним системам хранятся только в Vault. В Airflow нет ни паролей, ни токена Vault: воркер каждой команды
     сам входит в Vault под своей ролью AppRole и получает только секреты своей команды.</p>
+  <h3>Команды в Vault</h3>
+  <p>В Vault заведены две команды: команда MDM и команда Opera. Секреты каждой команды лежат в отдельной папке
+    хранилища KV v2 <code>airflow</code>: <code>airflow/team_mdm/</code> и <code>airflow/team_opera/</code>.
+    Каждая команда читает и изменяет только свою папку.</p>
+  <p><img alt="Папки команд team_mdm и team_opera в хранилище airflow в UI Vault" src="images/vault_teams.png"
+      width="621px" height="370px"></p>
   <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">                 ┌──────────── Vault ────────────┐
-                 │ KV v2  airflow/team_a/...      │
-                 │        airflow/team_b/...      │
-                 │ database/creds/team_a_pg  ─────┼──► PostgreSQL
-                 │ database/creds/team_b_mssql ───┼──► MS SQL
-                 │ AppRole team_a / team_b        │
-                 │ audit.log                      │
-                 └──────▲──────────────▲──────────┘
-       AppRole team_a   │              │  AppRole team_b
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">                 ┌───────────── Vault ──────────────┐
+                 │ KV v2  airflow/team_opera/...    │
+                 │        airflow/team_mdm/...      │
+                 │ database/creds/team_opera_pg ────┼──► PostgreSQL
+                 │ database/creds/team_mdm_mssql ───┼──► MS SQL
+                 │ AppRole team_opera / team_mdm    │
+                 │ audit.log                        │
+                 └──────▲──────────────▲────────────┘
+    AppRole team_opera  │              │  AppRole team_mdm
 ┌───────────────────────┴──┐   ┌───────┴──────────────────┐
-│ worker-team-a            │   │ worker-team-b            │
-│ очередь team_a           │   │ очередь team_b           │
-└──────────▲───────────────┘   └──────────▲───────────────┘
-           │          Redis (Celery)      │
-┌──────────┴──────────────────────────────┴───────────────┐
-│ scheduler: DAG из dags/team_a/ → очередь team_a,         │
-│            DAG из dags/team_b/ → очередь team_b          │
+│ worker-team-opera        │   │ worker-team-mdm          │
+│ очередь team_opera       │   │ очередь team_mdm         │
+└──────────▲───────────────┘   └────────────▲─────────────┘
+           │        Redis (Celery)          │
+┌──────────┴────────────────────────────────┴──────────────┐
+│ scheduler: DAG из dags/team_opera/ → очередь team_opera, │
+│            DAG из dags/team_mdm/ → очередь team_mdm      │
 │ webserver и scheduler: без доступа к Vault               │
 └──────────────────────────────────────────────────────────┘</code></pre>
   <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
@@ -141,30 +147,30 @@ leak_password()</code></pre>
       </tr>
       <tr>
         <td colspan="1" rowspan="1">
-          <p>Воркер team_a</p>
+          <p>Воркер team_opera</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>AppRole <code>team_a</code></p>
+          <p>AppRole <code>team_opera</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p><code>team_a</code></p>
+          <p><code>team_opera</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>читать <code>airflow/team_a/*</code>, получать учётки <code>database/creds/team_a_pg</code></p>
+          <p>читать <code>airflow/team_opera/*</code>, получать учётки <code>database/creds/team_opera_pg</code></p>
         </td>
       </tr>
       <tr>
         <td colspan="1" rowspan="1">
-          <p>Воркер team_b</p>
+          <p>Воркер team_mdm</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>AppRole <code>team_b</code></p>
+          <p>AppRole <code>team_mdm</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p><code>team_b</code></p>
+          <p><code>team_mdm</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>читать <code>airflow/team_b/*</code>, получать учётки <code>database/creds/team_b_mssql</code></p>
+          <p>читать <code>airflow/team_mdm/*</code>, получать учётки <code>database/creds/team_mdm_mssql</code></p>
         </td>
       </tr>
       <tr>
@@ -172,11 +178,11 @@ leak_password()</code></pre>
           <p>Администратор секретов команды</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>логин и пароль (<code>team_a_admin</code>, <code>team_b_admin</code>), в промышленной среде — LDAP или OIDC
+          <p>логин и пароль (<code>team_opera_admin</code>, <code>team_mdm_admin</code>), в промышленной среде — LDAP или OIDC
           </p>
         </td>
         <td colspan="1" rowspan="1">
-          <p><code>team_a-admin</code>, <code>team_b-admin</code></p>
+          <p><code>team_opera-admin</code>, <code>team_mdm-admin</code></p>
         </td>
         <td colspan="1" rowspan="1">
           <p>создавать, менять и удалять секреты только своей команды</p>
@@ -202,21 +208,21 @@ leak_password()</code></pre>
   <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает соединение</h3>
   <ol>
     <li>
-      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/team_a/</code> в очередь <code>team_a</code>. Это делает
+      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/team_opera/</code> в очередь <code>team_opera</code>. Это делает
         политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя,
         политика её перезапишет.</p>
     </li>
     <li>
-      <p>Очередь <code>team_a</code> слушает только воркер <code>team_a</code>.</p>
+      <p>Очередь <code>team_opera</code> слушает только воркер <code>team_opera</code>.</p>
     </li>
     <li>
       <p>Воркер входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с правами
         <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Vault выдаёт токен с политикой
-        <code>team_a</code> на 15 минут (максимум 1 час).</p>
+        <code>team_opera</code> на 15 минут (максимум 1 час).</p>
     </li>
     <li>
-      <p>Код DAG-а вызывает <code>BaseHook.get_connection("pg_team_a")</code>. Secrets backend читает секрет
-        <code>airflow/team_a/connections/pg_team_a</code> из KV v2.</p>
+      <p>Код DAG-а вызывает <code>BaseHook.get_connection("pg_team_opera")</code>. Secrets backend читает секрет
+        <code>airflow/team_opera/connections/pg_team_opera</code> из KV v2.</p>
     </li>
     <li>
       <p>Если в секрете есть поле <code>vault_dynamic_role</code>, логина и пароля в нём нет. Backend запрашивает
@@ -231,7 +237,7 @@ leak_password()</code></pre>
       <p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p>
     </li>
   </ol>
-  <p>Если воркер <code>team_a</code> запросит секрет команды team_b, Vault ответит <code>403 Forbidden</code>.</p>
+  <p>Если воркер <code>team_opera</code> запросит секрет команды team_mdm, Vault ответит <code>403 Forbidden</code>.</p>
   <h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3>
   <p>Secrets backend — штатный <code>VaultBackend</code> из <code>apache-airflow-providers-hashicorp</code>, расширенный
     двумя возможностями: чтение AppRole из файлов и выдача динамических учёток БД по полю
@@ -241,18 +247,18 @@ AIRFLOW__SECRETS__BACKEND_KWARGS={
   "url": "http://vault:8200", "auth_type": "approle",
   "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
   "mount_point": "airflow", "kv_engine_version": 2,
-  "connections_path": "team_a/connections", "variables_path": "team_a/variables",
+  "connections_path": "team_opera/connections", "variables_path": "team_opera/variables",
   "config_path": null}</code></pre>
-  <p>Политика воркера team_a:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/team_a/*" {
+  <p>Политика воркера team_opera:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/team_opera/*" {
   capabilities = ["read"]
 }
-path "database/creds/team_a_pg" {
+path "database/creds/team_opera_pg" {
   capabilities = ["read"]
 }</code></pre>
   <p>Роль AppRole воркера:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/team_a \
-  token_policies=team_a token_ttl=15m token_max_ttl=1h \
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/team_opera \
+  token_policies=team_opera token_ttl=15m token_max_ttl=1h \
   token_bound_cidrs=&lt;IP воркера&gt;/32 secret_id_bound_cidrs=&lt;IP воркера&gt;/32</code></pre>
   <h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита учётных данных AppRole</h3>
   <ul>
@@ -274,14 +280,14 @@ path "database/creds/team_a_pg" {
     </li>
   </ul>
   <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3>
-  <p>DAG кладётся в папку своей команды (<code>dags/team_a/</code>). Код не меняется:
+  <p>DAG кладётся в папку своей команды (<code>dags/team_opera/</code>). Код не меняется:
     <code>BaseHook.get_connection(...)</code>, <code>PostgresHook(postgres_conn_id=...)</code> и
     <code>Variable.get(...)</code> работают как раньше.</p>
   <pre height="400px" language="python" width="100%"><code class="language-python">from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-row = PostgresHook(postgres_conn_id="pg_team_a").get_first("SELECT current_user")
-# current_user: v-approle-team_a_p-..., временная учётка на 5 минут</code></pre>
-  <p>Пользователи команд в UI Airflow получают роли <code>team_a</code> или <code>team_b</code>: видят только DAG-и
+row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_user")
+# current_user: v-approle-team_ope-..., временная учётка на 5 минут</code></pre>
+  <p>Пользователи команд в UI Airflow получают роли <code>team_opera</code> или <code>team_mdm</code>: видят только DAG-и
     своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной
     команды.</p>
   <h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3>
