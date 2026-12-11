@@ -3,7 +3,7 @@
 Соединение pg_vault_test_metastore заведено в Admin -> Connections (таблица
 connection). Его видит любой с доступом к Connections в UI или к
 `airflow connections get`, а код любого DAG-а может его прочитать.
-Сравните с team_opera_pg_vault_test: там то же подключение хранится в Vault.
+Сравните с team_opera_pg_own_table: там соединение хранится в Vault.
 Порядок поиска соединения в Airflow: secrets backend (Vault) -> env -> метабаза.
 """
 

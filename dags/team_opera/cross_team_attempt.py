@@ -23,9 +23,9 @@ def team_opera_cross_team_attempt():
 
         # 1. Через Airflow: соединение team_mdm не видно.
         try:
-            BaseHook.get_connection("mssql_team_mdm")
+            BaseHook.get_connection("pg_mdm")
         except AirflowNotFoundException:
-            print("OK: соединение mssql_team_mdm недоступно для team_opera")
+            print("OK: соединение pg_mdm недоступно для team_opera")
         else:
             raise AirflowException("УТЕЧКА: team_opera получила соединение team_mdm")
 
@@ -37,7 +37,7 @@ def team_opera_cross_team_attempt():
         )
         attempts = [
             lambda: client.secrets.kv.v2.read_secret_version(
-                path="team_mdm/connections/http_team_mdm", mount_point="airflow", raise_on_deleted_version=True
+                path="team_mdm/connections/pg_mdm", mount_point="airflow", raise_on_deleted_version=True
             ),
             lambda: client.secrets.database.generate_credentials(name="team_mdm_mssql"),
         ]

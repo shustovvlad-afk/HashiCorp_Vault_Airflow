@@ -20,10 +20,10 @@
 
 ```
                  ┌────────────── Vault ───────────────┐
-                 │ KV v2  airflow/team_opera/...      │
-                 │        airflow/team_mdm/...        │
-                 │ database/creds/team_opera_pg  ─────┼──► PostgreSQL
-                 │ database/creds/team_mdm_mssql ─────┼──► MS SQL
+                 │ KV airflow/team_opera/…/pg_opera   │
+                 │    airflow/team_mdm/…/pg_mdm       │
+                 │ database/creds/team_opera_pg  ─────┼──► ваш PostgreSQL
+                 │ database/creds/team_mdm_mssql ─────┼──► ваш MS SQL
                  │ AppRole team_opera / team_mdm      │
                  │ audit.log                          │
                  └──────▲──────────────────▲──────────┘
@@ -32,17 +32,14 @@
 ┌───────────────────────┴──┐   ┌───────────┴──────────────┐
 │ worker-team-opera        │   │ worker-team-mdm          │
 │ очередь team_opera       │   │ очередь team_mdm         │
-│ pg_opera, pg_vault_test, │   │ pg_mdm, mssql_team_mdm,  │
-│ pg_bi_mdm, pg_team_opera │   │ http_team_mdm            │
+│ соединение pg_opera      │   │ соединение pg_mdm        │
 └──▲──────────┬────────────┘   └─────────────┬──────────▲─┘
    │          │ SQL                          │ SQL      │
    │ ┌────────▼───────── PostgreSQL ─────────▼────────┐ │
-   │ │ испытуемые таблицы:                            │ │
-   │ │ bi_teams  opera.opera_data ◄─ opera_reader     │ │
-   │ │ bi_teams  mdm.mdm_data     ◄─ mdm_reader       │ │
-   │ │ vault_test  test           ◄─ vault_test_user  │ │
-   │ │ bi_mdm_prod_01             ◄─ svc_airflow_app  │ │
-   │ │ чужая схема/база → permission denied           │ │
+   │ │ испытуемые таблицы, база bi_teams:             │ │
+   │ │ opera.opera_data ◄─ только opera_reader        │ │
+   │ │ mdm.mdm_data     ◄─ только mdm_reader          │ │
+   │ │ чужая схема → permission denied                │ │
    │ └────────────────────────────────────────────────┘ │
    │           Redis (Celery)                           │
 ┌──┴────────────────────────────────────────────────────┴──┐
@@ -136,11 +133,19 @@ docker compose up -d vault-init
 | `team_opera` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_opera_*` |
 | `team_mdm` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_mdm_*` |
 
+В Vault у каждой команды одно соединение с логином и паролем к своей таблице:
+`airflow/team_opera/connections/pg_opera` и `airflow/team_mdm/connections/pg_mdm`.
+Учётки и таблицы в PostgreSQL создаёт скрипт (пароли берутся из `.env`):
+
+```bash
+./scripts/setup_team_tables.sh
+```
+
 DAG-и появляются в списке примерно через минуту после запуска. Включите и
 запустите их в UI или из консоли:
 
 ```bash
-for d in team_opera_pg_dynamic_demo team_opera_cross_team_attempt team_mdm_mssql_dynamic_demo; do
+for d in team_opera_pg_own_table team_mdm_pg_own_table team_opera_cross_team_attempt; do
   docker compose exec airflow-scheduler airflow dags unpause $d
   docker compose exec airflow-scheduler airflow dags trigger $d
 done
@@ -148,19 +153,14 @@ done
 
 Что будет в логах задач:
 
-- `team_opera_pg_dynamic_demo.show_masking`: `password: ***`, `api_token: ***`,
-  логин вида `v-approle-team_ope-...`.
-- `team_opera_pg_dynamic_demo.query_postgres`:
-  `Подключились как v-approle-team_ope-... учётка действует до <через 5 минут>`.
+- `team_opera_pg_own_table` / `team_mdm_pg_own_table`, задача `read_own_table`:
+  `Соединение: postgres://opera_reader@…/bi_teams`, `password: ***` и строка из
+  своей таблицы (`opera.opera_data` / `mdm.mdm_data`).
+- Там же задача `check_isolation` **успешна**, если чужая таблица отвечает
+  `permission denied for schema …`, а соединение чужой команды не найдено.
 - `team_opera_cross_team_attempt`: задача пытается прочитать секреты team_mdm и уйти
   в очередь `team_mdm`. Она **успешна**, если доступа нет:
-  `OK: соединение mssql_team_mdm недоступно`, `OK: Vault ответил 403 Forbidden`.
-- `team_mdm_mssql_dynamic_demo`: то же для MS SQL и статического HTTP-соединения.
-- `team_opera_pg_own_table` / `team_mdm_pg_own_table` (нужен
-  `./scripts/setup_team_tables.sh`, затем `docker compose --profile local-db run --rm --no-deps vault-init`):
-  в базе `bi_teams` каждая команда читает свою таблицу (`opera.opera_data` / `mdm.mdm_data`)
-  своей учёткой из Vault (`pg_opera` / `pg_mdm`). Задача `check_isolation` успешна, если
-  чужая таблица отвечает `permission denied for schema …`, а соединение чужой команды не найдено.
+  `OK: соединение pg_mdm недоступно`, `OK: Vault ответил 403 Forbidden`.
 
 ### 4. Проверка критериев готовности
 
@@ -180,9 +180,12 @@ done
 4. Динамические учётки БД с коротким TTL
   [OK]   PostgreSQL team_opera: TTL 300s
 5. Пароли в логах задач замаскированы
-  [OK]   в логах password: *** и нет значений секретов
+  [OK]   в логах password: *** и нет значений паролей
 6. Обращения к секретам пишутся в аудит Vault
   [OK]   записей об чтении секретов команд: 38
+7. Учётки команд в PostgreSQL читают только свою таблицу (bi_teams)
+  [OK]   team_opera (pg_opera): читает opera.opera_data, к mdm.mdm_data нет доступа
+  [OK]   team_mdm (pg_mdm): читает mdm.mdm_data, к opera.opera_data нет доступа
 ```
 
 Аудит-лог Vault:

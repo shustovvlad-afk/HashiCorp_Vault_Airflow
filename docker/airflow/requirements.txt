@@ -4,7 +4,7 @@
 
 # Vault как secrets backend (VaultBackend, hvac). Уже есть в базовом образе.
 apache-airflow-providers-hashicorp
-# PostgresHook: pg_team_opera, pg_vault_test, pg_bi_mdm. Уже есть в базовом образе.
+# PostgresHook: pg_opera, pg_mdm. Уже есть в базовом образе.
 apache-airflow-providers-postgres
-# MsSqlHook: mssql_team_mdm.
+# MsSqlHook: динамические учётки MS SQL (роль team_mdm_mssql).
 apache-airflow-providers-microsoft-mssql

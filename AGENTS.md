@@ -100,10 +100,8 @@ Airflow: достаточно вывести его в лог через `print(
 | `dags/team_opera/`, `dags/team_mdm/` | Демо-DAG-и, в т. ч. `team_opera_cross_team_attempt` (проверка изоляции) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault |
-| `scripts/setup_vault_test_db.sh`, `dags/team_opera/pg_vault_test.py` | Кейс «обычное соединение со статическим пользователем» (см. ниже) |
-| `scripts/setup_bi_mdm_db.sh` | Соединение `pg_bi_mdm` (`airflow/team_opera/connections/pg_bi_mdm`): локальная копия прод-коннекта CLSBINDB02 / `bi_mdm_prod_01` / `svc_airflow_app`, пароль `BI_MDM_PG_PASSWORD` в `.env` |
-| `scripts/setup_team_tables.sh`, `dags/<team>/pg_own_table.py` | Таблицы команд в базе `bi_teams`: `opera.opera_data` (учётка `opera_reader`, соединение `pg_opera`) и `mdm.mdm_data` (`mdm_reader`, `pg_mdm`). Каждая учётка читает только свою таблицу; соединения только в Vault своей команды |
-| `dags/team_opera/pg_before_vault.py` | Антипример «как было до Vault»: то же соединение в метабазе Airflow |
+| `scripts/setup_team_tables.sh`, `dags/<team>/pg_own_table.py` | Таблицы команд в базе `bi_teams`: `opera.opera_data` (учётка `opera_reader`, соединение `pg_opera`) и `mdm.mdm_data` (`mdm_reader`, `pg_mdm`). Каждая учётка читает только свою таблицу. Это **единственные** креды в Vault `airflow/` (см. ниже) |
+| `scripts/setup_vault_test_db.sh`, `dags/team_opera/pg_before_vault.py` | Антипример «как было до Vault»: соединение `pg_vault_test_metastore` в метабазе Airflow |
 
 Проверка после изменений:
 
@@ -118,6 +116,9 @@ docker compose --profile local-db up -d --build
 - Не давать Airflow root-токен Vault и не класть секреты в `docker-compose.yml`,
   DAG-и или метабазу Airflow. Значения — только в `.env` (не коммитится) и в Vault.
 - Новая команда добавляется во все места из раздела README «Добавить новую команду».
+- В Vault `airflow/` хранятся только соединения `pg_opera` (team_opera) и `pg_mdm`
+  (team_mdm), оба с логином и паролем. Новые креды заводить только по поручению
+  пользователя.
 
 ## Документация в базе знаний kb.bi.group
 
@@ -146,78 +147,85 @@ docker compose --profile local-db up -d --build
 - В отчёте давать ссылку и полное расположение документа (библиотека,
   пространство, путь каталогов).
 
-## Кейс: обычное соединение со статическим пользователем БД (`vault_test`)
+## Кейс: соединения команд со статическими пользователями БД (`pg_opera`, `pg_mdm`)
 
 Самый частый сценарий: у команды есть отдельный пользователь БД с постоянным
-паролем, и DAG читает данные через обычное соединение Airflow. Кейс показывает,
-что такое соединение тоже хранится только в Vault, а DAG пишется как обычно.
+паролем, и DAG читает данные через обычное соединение Airflow. Соединение
+хранится только в Vault, а DAG пишется как обычно. В Vault `airflow/` других
+кредов нет.
 
 **Что создаётся**
 
-| Где | Что |
-|---|---|
-| PostgreSQL (`PG_HOST` из `.env`) | база `vault_test`, таблица `test(id serial, value text)` с одной строкой; пользователь `VAULT_TEST_PG_USER` (по умолчанию `vault_test_user`) с правами `CONNECT` на базу и `SELECT` на `test`. У `PUBLIC` право `CONNECT` к базе отозвано |
-| Vault | `airflow/team_opera/connections/pg_vault_test`: `conn_type=postgres`, `host`, `port`, `schema=vault_test`, `login`, `password` |
-| Airflow | DAG `team_opera_pg_vault_test` (`dags/team_opera/pg_vault_test.py`), задача `read_test_value` |
-| Метабаза Airflow | ничего: в таблице `connection` записи `pg_vault_test` нет |
+| Где | team_opera | team_mdm |
+|---|---|---|
+| PostgreSQL (`PG_HOST`), база `bi_teams` | схема `opera`, таблица `opera.opera_data`, учётка `opera_reader` (`USAGE` только на `opera`, `SELECT` только на свою таблицу) | схема `mdm`, таблица `mdm.mdm_data`, учётка `mdm_reader` (то же для `mdm`) |
+| Vault | `airflow/team_opera/connections/pg_opera`: `conn_type`, `host`, `port`, `schema=bi_teams`, `login`, `password`, `description` | `airflow/team_mdm/connections/pg_mdm`: то же |
+| Airflow | DAG `team_opera_pg_own_table` | DAG `team_mdm_pg_own_table` |
+| Метабаза Airflow | ничего | ничего |
 
-Пароль пользователя лежит только в `.env` (`VAULT_TEST_PG_PASSWORD`, его
-генерирует `scripts/bootstrap_env.sh`) и в Vault. В DAG-е, `docker-compose.yml`
-и метабазе его нет.
+У `PUBLIC` отозваны `CONNECT` к `bi_teams` и права на схемы. Пароли лежат только
+в `.env` (`OPERA_PG_PASSWORD`, `MDM_PG_PASSWORD`, их генерирует
+`scripts/bootstrap_env.sh`) и в Vault.
 
 **Как запустить**
 
 ```bash
-# 1. База, таблица, строка и пользователь (идемпотентно; пароль берётся из .env)
-./scripts/setup_vault_test_db.sh
-# 2. Соединение pg_vault_test в Vault (vault/init.sh пишет его, если задан VAULT_TEST_PG_PASSWORD)
+# 1. База, схемы, таблицы и учётки (идемпотентно; пароли берутся из .env)
+./scripts/setup_team_tables.sh
+# 2. Соединения pg_opera и pg_mdm в Vault
 docker compose --profile local-db run --rm --no-deps vault-init
-# 3. DAG
-docker compose exec airflow-scheduler airflow dags unpause team_opera_pg_vault_test
-docker compose exec airflow-scheduler airflow dags trigger team_opera_pg_vault_test
+# 3. DAG-и
+for d in team_opera_pg_own_table team_mdm_pg_own_table; do
+  docker compose exec airflow-scheduler airflow dags unpause $d
+  docker compose exec airflow-scheduler airflow dags trigger $d
+done
 ```
 
-**Ожидаемый результат** в логе задачи `read_test_value`:
+**Ожидаемый результат** (team_opera; у team_mdm симметрично):
 
 ```
-Соединение: postgres://vault_test_user@host.docker.internal:5432/vault_test
-password: ***
-Значение из vault_test.test: Hello from vault_test! Это строка из PostgreSQL.
+read_own_table:
+  Соединение: postgres://opera_reader@host.docker.internal:5432/bi_teams
+  password: ***
+  Значение из opera.opera_data: Данные команды Опера (opera.opera_data)
+check_isolation:
+  OK: mdm.mdm_data недоступна: ERROR:  permission denied for schema mdm
+  OK: соединение pg_mdm недоступно
 ```
 
 **Как это работает**
 
 1. Политика кластера отправляет задачу из `dags/team_opera/` в очередь `team_opera`.
 2. Воркер team_opera входит в Vault по своей AppRole и вызывает
-   `BaseHook.get_connection("pg_vault_test")`. Secrets backend читает
-   `airflow/team_opera/connections/pg_vault_test`, и это чтение попадает в аудит-лог Vault.
-3. `PostgresHook` подключается под `vault_test_user` и выполняет
-   `SELECT value FROM test`.
+   `BaseHook.get_connection("pg_opera")`. Secrets backend читает
+   `airflow/team_opera/connections/pg_opera`, и это чтение попадает в аудит-лог Vault.
+3. `PostgresHook` подключается под `opera_reader` и читает `opera.opera_data`.
 4. Пароль соединения Airflow регистрирует как секрет, поэтому в логе он выводится как `***`.
+5. Изоляция двойная: Vault не отдаёт воркеру team_opera `pg_mdm` (политика не пускает
+   в `airflow/team_mdm/*`), а PostgreSQL не пускает `opera_reader` в схему `mdm`.
 
-**Ограничения.** Пароль статический: если его вытащат в обход маскирования
-(например, `password[::-1]`), он будет работать, пока его не сменят. Поэтому для
-статических пользователей нужна регулярная ротация: смените
-`VAULT_TEST_PG_PASSWORD` в `.env` и повторите шаги 1–2. В идеале переведите
-пользователя на Database Secrets Engine: на static role (Vault сам меняет
-пароль) или на динамическую роль, как у `pg_team_opera`. Команда team_mdm соединение
-`pg_vault_test` не видит, потому что её политика Vault не пускает в `airflow/team_opera/*`.
+**Ограничения.** Пароли статические: если пароль вытащат в обход маскирования
+(например, `password[::-1]`), он будет работать, пока его не сменят. Поэтому нужна
+регулярная ротация: смените пароль в `.env` и повторите шаги 1–2. В идеале переведите
+учётки на Database Secrets Engine: на static role (Vault сам меняет пароль) или на
+динамическую роль (`team_opera_pg` / `team_mdm_mssql` уже настроены в Vault).
 
 ### Для сравнения: как было до Vault (антипример)
 
-Чтобы показать исходную проблему, то же подключение заведено вторым соединением
-**в метабазе Airflow**, как раньше: Admin → Connections.
+Чтобы показать исходную проблему, заведено соединение **в метабазе Airflow**, как
+раньше: Admin → Connections. Оно смотрит в базу `vault_test` под `vault_test_user`
+(база и учётка создаются `scripts/setup_vault_test_db.sh`, пароль
+`VAULT_TEST_PG_PASSWORD` в `.env`; в Vault этой учётки нет).
 
 | | До Vault | С Vault |
 |---|---|---|
-| Соединение | `pg_vault_test_metastore` | `pg_vault_test` |
-| Где хранится | таблица `connection` метабазы Airflow | `airflow/team_opera/connections/pg_vault_test` в Vault |
-| DAG | `team_opera_pg_before_vault` (`dags/team_opera/pg_before_vault.py`) | `team_opera_pg_vault_test` (`dags/team_opera/pg_vault_test.py`) |
-| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только воркер team_opera (политика Vault) и администратор секретов team_opera |
+| Соединение | `pg_vault_test_metastore` | `pg_opera` / `pg_mdm` |
+| Где хранится | таблица `connection` метабазы Airflow | `airflow/<team>/connections/<conn_id>` в Vault |
+| DAG | `team_opera_pg_before_vault` (`dags/team_opera/pg_before_vault.py`) | `team_opera_pg_own_table` / `team_mdm_pg_own_table` |
+| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только воркер своей команды (политика Vault) и администратор секретов команды |
 | Аудит чтения | нет | аудит-лог Vault |
-| Результат DAG-а | `Hello from vault_test! ...` | `Hello from vault_test! ...` |
 
-Код обоих DAG-ов одинаковый, отличается только `conn_id`. Airflow ищет
+DAG-и пишутся одинаково, отличается только `conn_id`. Airflow ищет
 соединение по порядку: secrets backend (Vault) → переменные окружения →
 метабаза. Поэтому DAG «до Vault» тоже работает на воркере team_opera.
 

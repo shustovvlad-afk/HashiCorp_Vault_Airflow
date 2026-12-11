@@ -4,8 +4,8 @@
 # VAULT_TEST_PG_USER с правом только читать эту таблицу.
 # Идемпотентен: повторный запуск ничего не дублирует, пароль приводит к значению из .env.
 #
-# Соединение pg_vault_test в Vault (airflow/team_opera/connections/pg_vault_test)
-# создаёт vault/init.sh. Пароль хранится только в .env и Vault.
+# Нужен для антипримера «до Vault» (dags/team_opera/pg_before_vault.py,
+# соединение pg_vault_test_metastore в метабазе Airflow). В Vault этой учётки нет.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

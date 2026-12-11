@@ -20,10 +20,10 @@ out=$(pyA '
 import hvac, pathlib
 r = lambda f: pathlib.Path("/run/vault/" + f).read_text().strip()
 c = hvac.Client(url="http://vault:8200"); c.auth.approle.login(role_id=r("role_id"), secret_id=r("secret_id"))
-c.secrets.kv.v2.read_secret_version(path="team_opera/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)
+c.secrets.kv.v2.read_secret_version(path="team_opera/connections/pg_opera", mount_point="airflow", raise_on_deleted_version=True)
 print("own:ok")
 for name, call in [
-    ("kv", lambda: c.secrets.kv.v2.read_secret_version(path="team_mdm/variables/api_token", mount_point="airflow", raise_on_deleted_version=True)),
+    ("kv", lambda: c.secrets.kv.v2.read_secret_version(path="team_mdm/connections/pg_mdm", mount_point="airflow", raise_on_deleted_version=True)),
     ("db", lambda: c.secrets.database.generate_credentials(name="team_mdm_mssql")),
 ]:
     try: call(); print(name + ":LEAK")
@@ -55,13 +55,21 @@ ttl=$(grep -o 'ttl=[0-9]*' <<<"$out" | cut -d= -f2)
 if [[ -n "$ttl" && "$ttl" -le 900 ]]; then ok "PostgreSQL team_opera: TTL ${ttl}s"; else bad "PostgreSQL team_opera: $out"; fi
 
 echo "5. Пароли в логах задач замаскированы"
-logs=$(dc exec -T airflow-worker-team-opera sh -c 'cat /opt/airflow/logs/dag_id=team_*/run_id=*/task_id=show_masking/attempt=*.log 2>/dev/null')
-if [[ -z "$logs" ]]; then
-  bad "логов show_masking нет — запустите демо-DAG-и (см. README)"
-elif grep -qE "password: \*\*\*" <<<"$logs" && ! grep -qE "team-(opera|mdm)-static-password|team-(opera|mdm)-sandbox-token" <<<"$logs"; then
-  ok "в логах password: *** и нет значений секретов"
+masked=0; leaked=0; seen=0
+for spec in "team_opera OPERA_PG_PASSWORD" "team_mdm MDM_PG_PASSWORD"; do
+  set -- $spec
+  logs=$(dc exec -T "airflow-worker-${1//_/-}" sh -c "cat /opt/airflow/logs/dag_id=${1}_pg_own_table/run_id=*/task_id=read_own_table/attempt=*.log 2>/dev/null")
+  [[ -n "$logs" ]] && seen=$((seen + 1))
+  grep -q "password: \*\*\*" <<<"$logs" && masked=$((masked + 1))
+  pw=$(grep "^$2=" .env | cut -d= -f2-)
+  [[ -n "$pw" ]] && grep -qF -- "$pw" <<<"$logs" && leaked=$((leaked + 1))
+done
+if [[ $seen -lt 2 ]]; then
+  bad "нет логов read_own_table — запустите team_opera_pg_own_table и team_mdm_pg_own_table"
+elif [[ $masked -eq 2 && $leaked -eq 0 ]]; then
+  ok "в логах password: *** и нет значений паролей"
 else
-  bad "в логах есть незамаскированные секреты"
+  bad "в логах есть незамаскированные пароли (masked=$masked, leaked=$leaked)"
 fi
 
 echo "6. Обращения к секретам пишутся в аудит Vault"

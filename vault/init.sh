@@ -49,47 +49,25 @@ for team in team_opera team_mdm; do
 done
 log "userpass: team_opera_admin, team_mdm_admin"
 
-# 5. Секреты команд в KV. В соединениях с vault_dynamic_role нет ни логина, ни пароля.
-vault kv put airflow/team_opera/connections/pg_team_opera \
-  conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema="$PG_DB" \
-  vault_dynamic_role=team_opera_pg >/dev/null
-# Обычное соединение со статическим пользователем (кейс vault_test, см. AGENTS.md).
-# База и пользователь создаются scripts/setup_vault_test_db.sh.
-if [ -n "${VAULT_TEST_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_opera/connections/pg_vault_test \
-    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=vault_test \
-    login="$VAULT_TEST_PG_USER" password="$VAULT_TEST_PG_PASSWORD" >/dev/null
-fi
-# Локальная копия прод-соединения pg_bi_mdm (CLSBINDB02 / bi_mdm_prod_01 / svc_airflow_app).
-# База и пользователь создаются scripts/setup_bi_mdm_db.sh.
-if [ -n "${BI_MDM_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_opera/connections/pg_bi_mdm \
-    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_mdm_prod_01 \
-    login="$BI_MDM_PG_USER" password="$BI_MDM_PG_PASSWORD" \
-    description="Песочница: локальный PostgreSQL в Docker ($PG_HOST:$PG_PORT), база bi_mdm_prod_01, учётка $BI_MDM_PG_USER. Копия прод-коннекта (сервер CLSBINDB02)" >/dev/null
-fi
-# Таблицы команд в базе bi_teams (scripts/setup_team_tables.sh): у каждой команды
-# своя учётка с SELECT только на свою таблицу.
+# 5. Секреты команд в KV: у каждой команды одно соединение с логином и паролем
+#    к своей таблице в базе bi_teams (учётки создаёт scripts/setup_team_tables.sh).
+#    Других кредов в airflow/ нет.
 if [ -n "${OPERA_PG_PASSWORD:-}" ]; then
   vault kv put airflow/team_opera/connections/pg_opera \
     conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
     login="$OPERA_PG_USER" password="$OPERA_PG_PASSWORD" \
     description="Песочница: локальный PostgreSQL, база bi_teams, таблица opera.opera_data (только чтение)" >/dev/null
+else
+  log "ВНИМАНИЕ: OPERA_PG_PASSWORD не задан — pg_opera не записан"
 fi
-vault kv put airflow/team_opera/variables/api_token value="team-opera-sandbox-token-1234567890" >/dev/null
-
-vault kv put airflow/team_mdm/connections/mssql_team_mdm \
-  conn_type=mssql host="$MSSQL_HOST" port="$MSSQL_PORT" schema="$MSSQL_DB" \
-  vault_dynamic_role=team_mdm_mssql >/dev/null
-vault kv put airflow/team_mdm/connections/http_team_mdm \
-  conn_type=http host=api.example.com login=svc_team_mdm password="team-mdm-static-password-0987" >/dev/null
 if [ -n "${MDM_PG_PASSWORD:-}" ]; then
   vault kv put airflow/team_mdm/connections/pg_mdm \
     conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
     login="$MDM_PG_USER" password="$MDM_PG_PASSWORD" \
     description="Песочница: локальный PostgreSQL, база bi_teams, таблица mdm.mdm_data (только чтение)" >/dev/null
+else
+  log "ВНИМАНИЕ: MDM_PG_PASSWORD не задан — pg_mdm не записан"
 fi
-vault kv put airflow/team_mdm/variables/api_token value="team-mdm-sandbox-token-0987654321" >/dev/null
 log "секреты команд записаны в KV airflow/"
 
 # 6. Динамические учётки БД. Если БД недоступна — предупреждаем и продолжаем:
