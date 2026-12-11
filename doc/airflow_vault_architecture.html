@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Airflow + Vault Архитектура</title>
+<!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 6) -->
+<!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
+</head>
+<body>
+<h1>Airflow + Vault Архитектура</h1>
+<h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2><h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3><p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong> (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p><p><img alt="Соединение pg_vault_test_metastore в UI Airflow" height="427px" src="images/pg_vault_test_metastore.png" width="611px"/></p><p><em>Пример такого соединение pg_vault_test_metastore в UI Airflow (Admin → Connections → Edit Connection)</em></p><p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p><h3 id="0388bae4-e357-44a0-8f1f-e83e4e407aab">Как достать пароль</h3><p>Любой, кто может положить DAG в Airflow, получает пароль из чужого соединения одной задачей:</p><pre height="400px" language="python" width="100%"><code class="language-python">import pendulum
+from airflow.decorators import dag, task
+from airflow.hooks.base import BaseHook
+
+
+@dag(schedule=None, start_date=pendulum.datetime(2024, 1, 1), catchup=False)
+def leak_password():
+    @task
+    def leak():
+        conn = BaseHook.get_connection("pg_vault_test_metastore")
+        print(conn.password)            # в логе задачи: ***
+        print(" ".join(conn.password))  # в логе задачи: пароль по символам
+
+    leak()
+
+
+leak_password()</code></pre><p>Маскирование в логах Airflow (<code>[core] hide_sensitive_var_conn_fields</code>) заменяет на <code>***</code> только точное значение пароля. Любое преобразование обходит его: пробелы между символами, разворот строки, base64, запись в файл или отправка во внешнюю систему.</p><p>Другие способы получить тот же пароль:</p><ul><li><p>CLI: <code>airflow connections get &lt;conn_id&gt;</code> и <code>airflow connections export</code>;</p></li><li><p>REST API и UI Airflow для пользователей с правами на Connections;</p></li><li><p>переменные окружения <code>AIRFLOW_CONN_*</code> на воркерах;</p></li><li><p>прямое чтение метабазы. Пароль в ней зашифрован ключом Fernet, но ключ лежит в конфигурации Airflow на том же сервере.</p></li></ul><h3 id="378bba15-d82f-42a1-829c-cc33dac6d3bd">Почему это критично</h3><ul><li><p>Airflow работает на промышленном сервере, и администраторами являются несколько команд.</p></li><li><p>Любой администратор или автор DAG-а может прочитать пароли других команд.</p></li><li><p>Пароли статические и живут долго: однажды утёкший пароль работает до ручной смены.</p></li><li><p>Чтение соединения нигде не фиксируется, поэтому утечку невозможно обнаружить.</p></li></ul><h3 id="22fbb8bb-c74d-4a55-8f5f-4d324e623178">Почему недостаточно просто перенести пароли в Vault</h3><p>Если только переключить Airflow на Vault как Secrets Backend, пароль перестанет храниться в метабазе. Но во время выполнения задачи код DAG-а всё равно получит его в открытом виде и сможет вывести через <code>print()</code>. Поэтому решение сочетает несколько мер:</p><ol><li><p>Пароли хранятся только в Vault, а не в метабазе Airflow.</p></li><li><p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p></li><li><p>Для баз данных выдаются динамические учётные записи с коротким сроком жизни. Выведенный в лог пароль быстро становится бесполезным.</p></li><li><p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.</p></li></ol>
+</body>
+</html>

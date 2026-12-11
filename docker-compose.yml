@@ -1,0 +1,247 @@
+# Песочница: Airflow + HashiCorp Vault.
+#   docker compose up -d --build                     # ваши Postgres/MSSQL (см. .env)
+#   docker compose --profile local-db up -d --build  # + тестовые Postgres/MSSQL в контейнерах
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  image: vault-airflow-sandbox:2.10.5
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-db/airflow
+    AIRFLOW__CELERY__BROKER_URL: redis://redis:6379/0
+    # По умолчанию 16 процессов на воркер (~1.2 ГБ каждый): для песочницы хватит 2.
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-2}
+    # Меньше процессов gunicorn у вебсервера (по умолчанию 4).
+    AIRFLOW__WEBSERVER__WORKERS: ${AIRFLOW_WEBSERVER_WORKERS:-2}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:-change-me}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Соединений по умолчанию в метабазе быть не должно.
+    AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS: "false"
+    # Маскирование секретов в логах и UI.
+    AIRFLOW__CORE__HIDE_SENSITIVE_VAR_CONN_FIELDS: "true"
+    AIRFLOW__CORE__SENSITIVE_VAR_CONN_NAMES: "secret_id,role_id,conn_uri"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.session
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
+    - airflow-logs:/opt/airflow/logs
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  networks: [sandbox]
+
+x-team-backend: &team-backend-env
+  # Secrets backend есть ТОЛЬКО у воркеров команд. У webserver и scheduler его нет.
+  AIRFLOW__SECRETS__BACKEND: vault_team_backend.TeamVaultBackend
+
+services:
+  # ---------------------------------------------------------------- Vault ---
+  vault:
+    image: hashicorp/vault:1.18
+    # Dev-режим: in-memory, авто-unseal. Только для песочницы!
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?задайте VAULT_ROOT_TOKEN в .env}
+      VAULT_ADDR: http://127.0.0.1:8200
+    cap_add: [IPC_LOCK]
+    ports: ["8200:8200"]
+    volumes:
+      - vault-logs:/vault/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      retries: 20
+
+  vault-init:
+    image: hashicorp/vault:1.18
+    entrypoint: ["/bin/sh", "/vault-init/init.sh"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
+      VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
+      TEAM_A_WORKER_IP: ${TEAM_A_WORKER_IP:-172.30.0.101}
+      TEAM_B_WORKER_IP: ${TEAM_B_WORKER_IP:-172.30.0.102}
+      PG_HOST: ${PG_HOST}
+      PG_PORT: ${PG_PORT:-5432}
+      PG_DB: ${PG_DB:-postgres}
+      PG_SSLMODE: ${PG_SSLMODE:-disable}
+      PG_ADMIN_USER: ${PG_ADMIN_USER}
+      PG_ADMIN_PASSWORD: ${PG_ADMIN_PASSWORD}
+      MSSQL_HOST: ${MSSQL_HOST}
+      MSSQL_PORT: ${MSSQL_PORT:-1433}
+      MSSQL_DB: ${MSSQL_DB:-master}
+      MSSQL_ADMIN_USER: ${MSSQL_ADMIN_USER}
+      MSSQL_ADMIN_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
+      VAULT_TEST_PG_USER: ${VAULT_TEST_PG_USER:-vault_test_user}
+      VAULT_TEST_PG_PASSWORD: ${VAULT_TEST_PG_PASSWORD:-}
+    volumes:
+      - ./vault:/vault-init:ro
+      - approle-team-a:/out/team_a
+      - approle-team-b:/out/team_b
+    networks: [sandbox]
+    depends_on:
+      vault:
+        condition: service_healthy
+      # Только при профиле local-db; без него эти зависимости пропускаются.
+      postgres-local:
+        condition: service_healthy
+        required: false
+      mssql-local:
+        condition: service_healthy
+        required: false
+    restart: "no"
+
+  # -------------------------------------------------------------- Airflow ---
+  airflow-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command: /opt/airflow/init.sh
+    volumes:
+      - ./docker/airflow/init.sh:/opt/airflow/init.sh:ro
+    environment:
+      <<: *airflow-env
+      ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+      TEAM_PASSWORD: ${AIRFLOW_TEAM_PASSWORD:-team}
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 10s
+      retries: 30
+    depends_on: &airflow-deps
+      airflow-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on: *airflow-deps
+    restart: unless-stopped
+
+  airflow-worker-team-a:
+    <<: *airflow-common
+    command: celery worker --queues team_a --celery-hostname team_a@%h
+    environment:
+      <<: [*airflow-env, *team-backend-env]
+      AIRFLOW__SECRETS__BACKEND_KWARGS: >-
+        {"url": "http://vault:8200", "auth_type": "approle",
+         "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
+         "mount_point": "airflow", "kv_engine_version": 2,
+         "connections_path": "team_a/connections", "variables_path": "team_a/variables",
+         "config_path": null}
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
+      - airflow-logs:/opt/airflow/logs
+      - approle-team-a:/run/vault:ro
+    networks:
+      sandbox:
+        ipv4_address: ${TEAM_A_WORKER_IP:-172.30.0.101}
+    depends_on: &worker-deps
+      airflow-init:
+        condition: service_completed_successfully
+      vault-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  airflow-worker-team-b:
+    <<: *airflow-common
+    command: celery worker --queues team_b --celery-hostname team_b@%h
+    environment:
+      <<: [*airflow-env, *team-backend-env]
+      AIRFLOW__SECRETS__BACKEND_KWARGS: >-
+        {"url": "http://vault:8200", "auth_type": "approle",
+         "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
+         "mount_point": "airflow", "kv_engine_version": 2,
+         "connections_path": "team_b/connections", "variables_path": "team_b/variables",
+         "config_path": null}
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
+      - airflow-logs:/opt/airflow/logs
+      - approle-team-b:/run/vault:ro
+    networks:
+      sandbox:
+        ipv4_address: ${TEAM_B_WORKER_IP:-172.30.0.102}
+    depends_on: *worker-deps
+    restart: unless-stopped
+
+  # ------------------------------------- Тестовые БД (профиль local-db) ---
+  postgres-local:
+    profiles: [local-db]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${PG_ADMIN_USER}
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
+      POSTGRES_DB: ${PG_DB:-postgres}
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${PG_ADMIN_USER}"]
+      interval: 5s
+      retries: 20
+
+  mssql-local:
+    profiles: [local-db]
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      retries: 30
+
+networks:
+  sandbox:
+    ipam:
+      config:
+        - subnet: ${SANDBOX_SUBNET:-172.30.0.0/24}
+
+volumes:
+  vault-logs:
+  approle-team-a:
+  approle-team-b:
+  airflow-db:
+  airflow-logs:
