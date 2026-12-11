@@ -32,9 +32,20 @@
 ┌───────────────────────┴──┐   ┌───────────┴──────────────┐
 │ worker-team-opera        │   │ worker-team-mdm          │
 │ очередь team_opera       │   │ очередь team_mdm         │
-└──────────▲───────────────┘   └──────────▲───────────────┘
-           │          Redis (Celery)      │
-┌──────────┴──────────────────────────────┴────────────────┐
+│ pg_opera, pg_vault_test, │   │ pg_mdm, mssql_team_mdm,  │
+│ pg_bi_mdm, pg_team_opera │   │ http_team_mdm            │
+└──▲──────────┬────────────┘   └─────────────┬──────────▲─┘
+   │          │ SQL                          │ SQL      │
+   │ ┌────────▼───────── PostgreSQL ─────────▼────────┐ │
+   │ │ испытуемые таблицы:                            │ │
+   │ │ bi_teams  opera.opera_data ◄─ opera_reader     │ │
+   │ │ bi_teams  mdm.mdm_data     ◄─ mdm_reader       │ │
+   │ │ vault_test  test           ◄─ vault_test_user  │ │
+   │ │ bi_mdm_prod_01             ◄─ svc_airflow_app  │ │
+   │ │ чужая схема/база → permission denied           │ │
+   │ └────────────────────────────────────────────────┘ │
+   │           Redis (Celery)                           │
+┌──┴────────────────────────────────────────────────────┴──┐
 │ scheduler: DAG из dags/team_opera/ → очередь team_opera, │
 │            DAG из dags/team_mdm/   → очередь team_mdm    │
 │ webserver: без доступа к Vault                           │
