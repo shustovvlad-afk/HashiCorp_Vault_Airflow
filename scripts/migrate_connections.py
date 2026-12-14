@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Перенос соединений из метабазы Airflow в Vault (KV v2) с удалением из метабазы.
 
-Запуск (внутри контейнера Airflow, где есть доступ к метабазе и hvac):
+Запуск в служебном контейнере airflow-cli (есть доступ и к метабазе, и к Vault):
 
-    docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" \\
+    docker compose -f docker-compose.airflow.yml run --rm \\
       -e VAULT_TOKEN=<токен админа команды> \\
-      --entrypoint python airflow-scheduler /scripts/migrate_connections.py \\
+      airflow-cli python /scripts/migrate_connections.py \\
       --team team_opera --conn-id my_pg --conn-id my_api [--dynamic-role my_pg=team_opera_pg] [--delete]
 
 Без --delete соединения только копируются в Vault (удобно сначала проверить работу DAG-ов).

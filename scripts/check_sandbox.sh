@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Проверка критериев готовности из AGENTS.md на запущенной песочнице.
-# Запуск: ./scripts/check_sandbox.sh   (после docker compose up и прогона демо-DAG-ов)
+# Запуск: ./scripts/check_sandbox.sh   (после запуска стеков Vault и Airflow и прогона демо-DAG-ов)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 PASS=0; FAIL=0
 ok()   { echo "  [OK]   $*"; PASS=$((PASS + 1)); }
 bad()  { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
-dc()   { docker compose "$@"; }
+dc()   { docker compose -f docker-compose.airflow.yml "$@"; }   # стек Airflow
+dv()   { docker compose -f docker-compose.vault.yml "$@"; }     # стек Vault
 sql()  { dc exec -T airflow-db psql -U airflow -tAc "$1"; }
 pyA()  { dc exec -T airflow-worker-team-opera python -c "$1" 2>&1; }
 
@@ -36,7 +37,7 @@ grep -q "db:forbidden" <<<"$out" && ok "учётки БД team_mdm: 403 Forbidde
 echo "3. Украденные role_id/secret_id не работают с другого адреса"
 role_id=$(dc exec -T airflow-worker-team-opera cat /run/vault/role_id)
 secret_id=$(dc exec -T airflow-worker-team-opera cat /run/vault/secret_id)
-if dc exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
+if dv exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
      vault write -field=token auth/approle/login role_id="$role_id" secret_id="$secret_id" >/dev/null 2>&1; then
   bad "вход по AppRole team_opera из контейнера vault удался"
 else
@@ -73,7 +74,7 @@ else
 fi
 
 echo "6. Обращения к секретам пишутся в аудит Vault"
-n=$(dc exec -T vault sh -c 'grep -c "\"path\":\"airflow/data/team_" /vault/logs/audit.log' 2>/dev/null || echo 0)
+n=$(dv exec -T vault sh -c 'grep -c "\"path\":\"airflow/data/team_" /vault/logs/audit.log' 2>/dev/null || echo 0)
 [[ "${n:-0}" -gt 0 ]] && ok "записей об чтении секретов команд: $n" || bad "в аудит-логе нет обращений к airflow/data/team_*"
 
 echo "7. Учётки команд в PostgreSQL читают только свою таблицу (bi_teams)"

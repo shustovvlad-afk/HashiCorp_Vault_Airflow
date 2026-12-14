@@ -92,7 +92,8 @@ Airflow: достаточно вывести его в лог через `print(
 
 | Путь | Назначение |
 |---|---|
-| `docker-compose.yml` | Vault (dev), Airflow 2.10 (CeleryExecutor), воркеры `team_opera`/`team_mdm`, тестовые БД (профиль `local-db`) |
+| `docker-compose.vault.yml` | Стек Vault (проект `sandbox-vault`): `vault` (dev) и `vault-init`; создаёт сеть `vault-airflow` и тома `vault-approle-<team>` |
+| `docker-compose.airflow.yml` | Стек Airflow 2.10 (проект `sandbox-airflow`, CeleryExecutor): метабаза, Redis, webserver, scheduler, воркеры `team_opera`/`team_mdm`, `airflow-cli` (профиль `tools`). Сеть и тома Vault — `external` |
 | `vault/init.sh`, `vault/policies/`, `vault/sql/` | Настройка Vault: аудит, KV v2 `airflow/`, AppRole, userpass, политики, Database Secrets Engine |
 | `lib/vault_team_backend/` | Secrets backend: `VaultBackend` + AppRole из файлов + поле `vault_dynamic_role` |
 | `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` |
@@ -106,16 +107,24 @@ Airflow: достаточно вывести его в лог через `print(
 Проверка после изменений:
 
 ```bash
-docker compose --profile local-db up -d --build
+docker compose -f docker-compose.vault.yml up -d            # сначала Vault
+docker compose -f docker-compose.airflow.yml up -d --build
 # запустить демо-DAG-и (README, шаг 3), затем:
 ./scripts/check_sandbox.sh
 ```
 
 Правила для изменений:
 
-- Не давать Airflow root-токен Vault и не класть секреты в `docker-compose.yml`,
+- Не давать Airflow root-токен Vault и не класть секреты в compose-файлы,
   DAG-и или метабазу Airflow. Значения — только в `.env` (не коммитится) и в Vault.
 - Новая команда добавляется во все места из раздела README «Добавить новую команду».
+- Vault и Airflow — отдельные compose-стеки; не сводить их обратно в один файл.
+  В сети `vault-airflow` из стека Airflow только воркеры команд (и `airflow-cli`).
+- Ресурсы минимальные (Mac, 8 ГБ, рядом работает свой MS SQL): у каждого сервиса
+  `deploy.resources.limits`; новые сервисы — тоже с лимитами. Тестовых БД в
+  контейнерах нет: используются свои PostgreSQL/MS SQL на хосте (`host.docker.internal`).
+- Контейнер `vault` в dev-режиме: после его пересоздания выполнить
+  `docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init`.
 - В Vault `airflow/` хранятся только соединения `pg_opera` (team_opera) и `pg_mdm`
   (team_mdm), оба с логином и паролем. Новые креды заводить только по поручению
   пользователя.
@@ -181,11 +190,11 @@ docker compose --profile local-db up -d --build
 # 1. База, схемы, таблицы и учётки (идемпотентно; пароли берутся из .env)
 ./scripts/setup_team_tables.sh
 # 2. Соединения pg_opera и pg_mdm в Vault
-docker compose --profile local-db run --rm --no-deps vault-init
+docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
 # 3. DAG-и
 for d in team_opera_pg_own_table team_mdm_pg_own_table; do
-  docker compose exec airflow-scheduler airflow dags unpause $d
-  docker compose exec airflow-scheduler airflow dags trigger $d
+  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause $d
+  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger $d
 done
 ```
 
@@ -240,7 +249,7 @@ DAG-и пишутся одинаково, отличается только `con
 Соединение в метабазе создаётся вручную, его нет в `init`-скриптах. Удалить его:
 
 ```bash
-docker compose exec airflow-scheduler airflow connections delete pg_vault_test_metastore
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections delete pg_vault_test_metastore
 ```
 
 **Пока это соединение существует, критерий «в таблице `connection` нет паролей»

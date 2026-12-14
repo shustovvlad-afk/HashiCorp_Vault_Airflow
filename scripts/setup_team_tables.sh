@@ -21,11 +21,12 @@ set -a; . ./.env; set +a
 : "${MDM_PG_PASSWORD:?задайте MDM_PG_PASSWORD в .env}"
 export PGPASSWORD="$PG_ADMIN_PASSWORD" OPERA_PG_USER OPERA_PG_PASSWORD MDM_PG_USER MDM_PG_PASSWORD
 
-# psql из образа postgres-local, в сети песочницы (так же PG_HOST видит Vault).
+# psql из образа postgres в сети vault-airflow (так же PG_HOST видит Vault):
+# сначала запустите стек Vault (docker-compose.vault.yml).
 # Пароли передаются через окружение, а не аргументами командной строки.
-docker compose --profile local-db run --rm --no-deps -T \
+docker run --rm -i --network vault-airflow --add-host host.docker.internal:host-gateway \
   -e PGPASSWORD -e OPERA_PG_USER -e OPERA_PG_PASSWORD -e MDM_PG_USER -e MDM_PG_PASSWORD \
-  --entrypoint psql postgres-local \
+  postgres:16-alpine psql \
   -h "$PG_HOST" -p "${PG_PORT:-5432}" -U "$PG_ADMIN_USER" -d "${PG_DB:-postgres}" \
   -v ON_ERROR_STOP=1 -q <<'SQL'
 \getenv opera_usr OPERA_PG_USER

@@ -1,6 +1,6 @@
 # Python-зависимости образа Airflow (docker/airflow/Dockerfile).
 # Версии фиксирует constraints-файл Airflow, поэтому здесь они не указаны.
-# После изменения пересоберите образ: docker compose up -d --build
+# После изменения пересоберите образ: docker compose -f docker-compose.airflow.yml up -d --build
 
 # Vault как secrets backend (VaultBackend, hvac). Уже есть в базовом образе.
 apache-airflow-providers-hashicorp

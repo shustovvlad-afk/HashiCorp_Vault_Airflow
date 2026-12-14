@@ -1,6 +1,13 @@
-# Песочница: Airflow + HashiCorp Vault.
-#   docker compose up -d --build                     # ваши Postgres/MSSQL (см. .env)
-#   docker compose --profile local-db up -d --build  # + тестовые Postgres/MSSQL в контейнерах
+# Песочница: Apache Airflow 2.10 (отдельный стек, CeleryExecutor).
+#   docker compose -f docker-compose.vault.yml up -d          # сначала Vault
+#   docker compose -f docker-compose.airflow.yml up -d --build
+#
+# От стека Vault нужны сеть vault-airflow и тома vault-approle-<team> (external).
+# В сеть Vault входят ТОЛЬКО воркеры команд; webserver, scheduler, БД и Redis —
+# во внутренней сети airflow и Vault не видят.
+# Ресурсы урезаны под ноутбук (~3 ГБ в пике): 1 процесс gunicorn, 1 парсер DAG-ов,
+# по 1 задаче на воркер. Значения можно поднять через .env.
+name: sandbox-airflow
 
 x-airflow-common: &airflow-common
   build:
@@ -12,10 +19,20 @@ x-airflow-common: &airflow-common
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
     AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-db/airflow
     AIRFLOW__CELERY__BROKER_URL: redis://redis:6379/0
-    # По умолчанию 16 процессов на воркер (~1.2 ГБ каждый): для песочницы хватит 2.
-    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-2}
-    # Меньше процессов gunicorn у вебсервера (по умолчанию 4).
-    AIRFLOW__WEBSERVER__WORKERS: ${AIRFLOW_WEBSERVER_WORKERS:-2}
+    # --- Минимальные ресурсы ---
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${AIRFLOW_WORKER_CONCURRENCY:-1}
+    AIRFLOW__CELERY__WORKER_PREFETCH_MULTIPLIER: "1"
+    AIRFLOW__WEBSERVER__WORKERS: ${AIRFLOW_WEBSERVER_WORKERS:-1}
+    # Без плановой перезагрузки gunicorn: иначе на время рестарта поднимается
+    # второй процесс (+300 МБ) и webserver упирается в лимит памяти.
+    AIRFLOW__WEBSERVER__WORKER_REFRESH_BATCH_SIZE: "0"
+    AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+    AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "60"
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: "60"
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_POOL_SIZE: "2"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_MAX_OVERFLOW: "5"
+    # ---
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:-change-me}
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -32,96 +49,50 @@ x-airflow-common: &airflow-common
     - airflow-logs:/opt/airflow/logs
   extra_hosts:
     - "host.docker.internal:host-gateway"
-  networks: [sandbox]
+  networks: [airflow]
 
 x-team-backend: &team-backend-env
   # Secrets backend есть ТОЛЬКО у воркеров команд. У webserver и scheduler его нет.
   AIRFLOW__SECRETS__BACKEND: vault_team_backend.TeamVaultBackend
 
+x-worker-limits: &worker-limits
+  resources:
+    limits: {cpus: "1.0", memory: 768m}
+
 services:
-  # ---------------------------------------------------------------- Vault ---
-  vault:
-    image: hashicorp/vault:1.18
-    # Dev-режим: in-memory, авто-unseal. Только для песочницы!
-    command: server -dev -dev-listen-address=0.0.0.0:8200
-    environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?задайте VAULT_ROOT_TOKEN в .env}
-      VAULT_ADDR: http://127.0.0.1:8200
-    cap_add: [IPC_LOCK]
-    ports: ["8200:8200"]
-    volumes:
-      - vault-logs:/vault/logs
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [sandbox]
-    healthcheck:
-      test: ["CMD", "vault", "status"]
-      interval: 5s
-      retries: 20
-
-  vault-init:
-    image: hashicorp/vault:1.18
-    entrypoint: ["/bin/sh", "/vault-init/init.sh"]
-    environment:
-      VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
-      VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
-      TEAM_OPERA_WORKER_IP: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
-      TEAM_MDM_WORKER_IP: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
-      PG_HOST: ${PG_HOST}
-      PG_PORT: ${PG_PORT:-5432}
-      PG_DB: ${PG_DB:-postgres}
-      PG_SSLMODE: ${PG_SSLMODE:-disable}
-      PG_ADMIN_USER: ${PG_ADMIN_USER}
-      PG_ADMIN_PASSWORD: ${PG_ADMIN_PASSWORD}
-      MSSQL_HOST: ${MSSQL_HOST}
-      MSSQL_PORT: ${MSSQL_PORT:-1433}
-      MSSQL_DB: ${MSSQL_DB:-master}
-      MSSQL_ADMIN_USER: ${MSSQL_ADMIN_USER}
-      MSSQL_ADMIN_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
-      OPERA_PG_USER: ${OPERA_PG_USER:-opera_reader}
-      OPERA_PG_PASSWORD: ${OPERA_PG_PASSWORD:-}
-      MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
-      MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
-    volumes:
-      - ./vault:/vault-init:ro
-      - approle-team-opera:/out/team_opera
-      - approle-team-mdm:/out/team_mdm
-    networks: [sandbox]
-    depends_on:
-      vault:
-        condition: service_healthy
-      # Только при профиле local-db; без него эти зависимости пропускаются.
-      postgres-local:
-        condition: service_healthy
-        required: false
-      mssql-local:
-        condition: service_healthy
-        required: false
-    restart: "no"
-
-  # -------------------------------------------------------------- Airflow ---
   airflow-db:
     image: postgres:16-alpine
+    command: >-
+      postgres -c shared_buffers=32MB -c max_connections=60
+               -c work_mem=2MB -c maintenance_work_mem=16MB
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
       POSTGRES_DB: airflow
     volumes:
       - airflow-db:/var/lib/postgresql/data
-    networks: [sandbox]
+    networks: [airflow]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 5s
       retries: 20
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256m}
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    networks: [sandbox]
+    command: redis-server --save "" --appendonly no --maxmemory 48mb
+    networks: [airflow]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 20
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64m}
+    restart: unless-stopped
 
   airflow-init:
     <<: *airflow-common
@@ -136,6 +107,9 @@ services:
     depends_on:
       airflow-db:
         condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 768m}
     restart: "no"
 
   airflow-webserver:
@@ -151,12 +125,18 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1g}
     restart: unless-stopped
 
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
     depends_on: *airflow-deps
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 768m}
     restart: unless-stopped
 
   airflow-worker-team-opera:
@@ -176,15 +156,11 @@ services:
       - airflow-logs:/opt/airflow/logs
       - approle-team-opera:/run/vault:ro
     networks:
-      sandbox:
+      airflow: {}
+      vault-airflow:
         ipv4_address: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
-    depends_on: &worker-deps
-      airflow-init:
-        condition: service_completed_successfully
-      vault-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
+    depends_on: *airflow-deps
+    deploy: *worker-limits
     restart: unless-stopped
 
   airflow-worker-team-mdm:
@@ -204,46 +180,42 @@ services:
       - airflow-logs:/opt/airflow/logs
       - approle-team-mdm:/run/vault:ro
     networks:
-      sandbox:
+      airflow: {}
+      vault-airflow:
         ipv4_address: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
-    depends_on: *worker-deps
+    depends_on: *airflow-deps
+    deploy: *worker-limits
     restart: unless-stopped
 
-  # ------------------------------------- Тестовые БД (профиль local-db) ---
-  postgres-local:
-    profiles: [local-db]
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: ${PG_ADMIN_USER}
-      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD}
-      POSTGRES_DB: ${PG_DB:-postgres}
-    networks: [sandbox]
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "${PG_ADMIN_USER}"]
-      interval: 5s
-      retries: 20
-
-  mssql-local:
-    profiles: [local-db]
-    image: mcr.microsoft.com/mssql/server:2022-latest
-    environment:
-      ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
-    networks: [sandbox]
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      retries: 30
+  # Разовые команды, которым нужны и метабаза, и Vault (scripts/migrate_connections.py).
+  # Без AppRole и secrets backend: токен передаётся явно (VAULT_TOKEN админа команды).
+  #   docker compose -f docker-compose.airflow.yml run --rm airflow-cli <команда>
+  airflow-cli:
+    <<: *airflow-common
+    profiles: [tools]
+    command: version
+    volumes:
+      - ./scripts:/scripts:ro
+    networks: [airflow, vault-airflow]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512m}
+    restart: "no"
 
 networks:
-  sandbox:
-    ipam:
-      config:
-        - subnet: ${SANDBOX_SUBNET:-172.30.0.0/24}
+  airflow: {}
+  # Создаётся стеком Vault (docker-compose.vault.yml).
+  vault-airflow:
+    name: vault-airflow
+    external: true
 
 volumes:
-  vault-logs:
-  approle-team-opera:
-  approle-team-mdm:
   airflow-db:
   airflow-logs:
+  # Создаются стеком Vault; vault-init кладёт туда role_id/secret_id.
+  approle-team-opera:
+    name: vault-approle-team_opera
+    external: true
+  approle-team-mdm:
+    name: vault-approle-team_mdm
+    external: true

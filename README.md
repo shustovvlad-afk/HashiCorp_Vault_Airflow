@@ -53,7 +53,8 @@
 
 | Путь | Назначение |
 |---|---|
-| `docker-compose.yml` | Vault, Airflow (CeleryExecutor), два воркера команд, тестовые БД (профиль `local-db`) |
+| `docker-compose.vault.yml` | Стек Vault: `vault` (dev) и `vault-init`. Создаёт сеть `vault-airflow` и тома `vault-approle-<team>` |
+| `docker-compose.airflow.yml` | Стек Airflow (CeleryExecutor): метабаза, Redis, webserver, scheduler, воркеры команд, служебный `airflow-cli` |
 | `vault/init.sh` | Настройка Vault: аудит, KV, AppRole, политики, Database Secrets Engine, демо-секреты |
 | `vault/policies/*.hcl` | Политики: `team_x` для воркеров, `team_x-admin` для людей |
 | `vault/sql/*.sql` | SQL, которым Vault создаёт временные учётки в PostgreSQL и MS SQL |
@@ -66,7 +67,41 @@
 
 ## Быстрый старт
 
-Нужны Docker с Compose v2 (2.20+) и примерно 4 ГБ свободной памяти.
+Нужны Docker с Compose v2 (2.20+) и примерно 3 ГБ свободной памяти для Docker.
+
+Vault и Airflow — **два отдельных compose-стека**, их можно запускать, обновлять и
+останавливать независимо:
+
+| Стек | Файл | Проект | Сервисы |
+|---|---|---|---|
+| Vault | `docker-compose.vault.yml` | `sandbox-vault` | `vault`, `vault-init` |
+| Airflow | `docker-compose.airflow.yml` | `sandbox-airflow` | `airflow-db`, `redis`, `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `airflow-worker-team-opera`, `airflow-worker-team-mdm`, `airflow-cli` (профиль `tools`) |
+
+Связь стеков — только через то, что создаёт стек Vault:
+
+- **сеть `vault-airflow`**. В ней Vault и воркеры команд с фиксированными IP
+  (к ним привязаны AppRole). Webserver, scheduler, метабаза и Redis сидят во
+  внутренней сети стека Airflow и Vault не видят;
+- **тома `vault-approle-team_opera` / `vault-approle-team_mdm`** с `role_id` и
+  `secret_id` воркеров. Их заполняет `vault-init`.
+
+Поэтому стек Vault запускается первым.
+
+Лимиты ресурсов (`deploy.resources.limits`) подобраны под ноутбук с 8 ГБ:
+
+| Сервис | CPU | Память | Обычно занято |
+|---|---|---|---|
+| `vault` | 0.5 | 384 МБ | ~190 МБ |
+| `vault-init` (разовый) | 0.5 | 256 МБ | — |
+| `airflow-db` | 0.5 | 256 МБ | ~95 МБ |
+| `redis` | 0.25 | 64 МБ | ~11 МБ |
+| `airflow-init` (разовый) | 1 | 768 МБ | — |
+| `airflow-webserver` (1 процесс gunicorn) | 1 | 1 ГБ | ~700 МБ |
+| `airflow-scheduler` (1 парсер DAG-ов) | 1 | 768 МБ | ~270 МБ |
+| `airflow-worker-team-*` (по 1 задаче) | 1 | 768 МБ | ~360 МБ |
+
+Всего в работе около 2,3 ГБ. Больше параллельности: `AIRFLOW_WORKER_CONCURRENCY` и
+`AIRFLOW_WEBSERVER_WORKERS` в `.env` (тогда поднимите и лимиты памяти).
 
 ### 1. Настройка `.env`
 
@@ -93,26 +128,19 @@
 > Временные учётки получают только чтение: `SELECT` в схеме `public`
 > (PostgreSQL) и `db_datareader` (MS SQL). Права меняются в `vault/sql/*.sql`.
 
-**Или встроенные тестовые БД.** Укажите в `.env`:
-`PG_HOST=postgres-local` и `MSSQL_HOST=mssql-local`. Запускать тогда нужно с
-`--profile local-db`.
-
 ### 2. Запуск
 
 ```bash
-docker compose up -d --build
-```
-
-Со встроенными тестовыми БД:
-
-```bash
-docker compose --profile local-db up -d --build
+# 1) Vault: сеть vault-airflow, тома AppRole, настройка Vault (vault-init)
+docker compose -f docker-compose.vault.yml up -d
+# 2) Airflow
+docker compose -f docker-compose.airflow.yml up -d --build
 ```
 
 Проверьте, что Vault подключился к базам:
 
 ```bash
-docker compose logs vault-init
+docker compose -f docker-compose.vault.yml logs vault-init
 ```
 
 Должны быть строки `динамическая роль team_opera_pg` и `динамическая роль team_mdm_mssql`.
@@ -120,8 +148,13 @@ docker compose logs vault-init
 и доступность баз из Docker, затем перезапустите настройку:
 
 ```bash
-docker compose up -d vault-init
+docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
 ```
+
+> Vault работает в dev-режиме и хранит данные в памяти. После **любого**
+> перезапуска контейнера `vault` (рестарт Docker, смена его настроек) Vault пустой:
+> выполните ту же команду. Она заново настроит Vault и выдаст воркерам новые
+> `secret_id`; стек Airflow перезапускать не нужно.
 
 ### 3. Демо-DAG-и
 
@@ -146,8 +179,8 @@ DAG-и появляются в списке примерно через мину
 
 ```bash
 for d in team_opera_pg_own_table team_mdm_pg_own_table team_opera_cross_team_attempt; do
-  docker compose exec airflow-scheduler airflow dags unpause $d
-  docker compose exec airflow-scheduler airflow dags trigger $d
+  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause $d
+  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger $d
 done
 ```
 
@@ -191,13 +224,16 @@ done
 Аудит-лог Vault:
 
 ```bash
-docker compose exec vault tail -f /vault/logs/audit.log
+docker compose -f docker-compose.vault.yml exec vault tail -f /vault/logs/audit.log
 ```
 
 ### Остановка
 
+Сначала Airflow (он использует сеть и тома стека Vault), потом Vault:
+
 ```bash
-docker compose --profile local-db down -v
+docker compose -f docker-compose.airflow.yml down -v
+docker compose -f docker-compose.vault.yml down -v
 ```
 
 Vault в dev-режиме хранит данные в памяти, поэтому при следующем `up` всё
@@ -241,17 +277,19 @@ vault kv put airflow/team_opera/variables/my_token value='...'
 ### Перенести существующие соединения из Airflow
 
 ```bash
-T=$(docker compose exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
+T=$(docker compose -f docker-compose.vault.yml exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
       vault login -field=token -method=userpass username=team_opera_admin)
 ```
 
 ```bash
-docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -e VAULT_TOKEN="$T" \
-  --entrypoint python airflow-scheduler /scripts/migrate_connections.py \
+docker compose -f docker-compose.airflow.yml run --rm -e VAULT_TOKEN="$T" \
+  airflow-cli python /scripts/migrate_connections.py \
   --team team_opera --conn-id my_pg --conn-id my_api \
   --dynamic-role my_pg=team_opera_pg --delete
 ```
 
+`airflow-cli` — служебный контейнер стека Airflow (профиль `tools`): он видит
+и метабазу, и Vault, но своей AppRole у него нет, токен передаётся явно.
 Без `--delete` соединения только копируются, а `--dry-run` показывает, что
 будет записано. С `--dynamic-role` логин и пароль в Vault не переносятся.
 
@@ -260,12 +298,15 @@ docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" -e VAULT_TOKEN="
 1. `vault/policies/team_c.hcl` и `team_c-admin.hcl`: по образцу `team_opera`.
 2. `vault/init.sh`: `setup_approle team_c "$TEAM_C_WORKER_IP"`,
    пользователь `team_c_admin`, роль БД (если нужна).
-3. `docker-compose.yml`: сервис `airflow-worker-team-c` по образцу
-   `airflow-worker-team-opera` (очередь `team_c`, свой IP, свой том
-   `approle-team-c`, `connections_path: team_c/connections`).
-4. `config/airflow_local_settings.py`: добавить `team_c` в `TEAMS`.
-5. `docker/airflow/init.sh`: роль и пользователь `team_c`.
-6. Папка `dags/team_c/`.
+3. `docker-compose.vault.yml`: том `approle-team-c` (`name: vault-approle-team_c`),
+   смонтировать его в `vault-init` как `/out/team_c`, передать `TEAM_C_WORKER_IP`.
+4. `docker-compose.airflow.yml`: тот же том как `external: true` и сервис
+   `airflow-worker-team-c` по образцу `airflow-worker-team-opera` (очередь
+   `team_c`, свой IP в сети `vault-airflow` вне `SANDBOX_IP_RANGE`,
+   `connections_path: team_c/connections`, лимиты ресурсов).
+5. `config/airflow_local_settings.py`: добавить `team_c` в `TEAMS`.
+6. `docker/airflow/init.sh`: роль и пользователь `team_c`.
+7. Папка `dags/team_c/`.
 
 ## Ограничения и переход на промышленный сервер
 

@@ -1,0 +1,93 @@
+# Песочница: HashiCorp Vault (отдельный стек).
+#   docker compose -f docker-compose.vault.yml up -d
+#
+# Запускается ПЕРВЫМ: создаёт то, чем пользуется стек Airflow (docker-compose.airflow.yml):
+#   - сеть vault-airflow: в ней Vault и воркеры команд (webserver/scheduler в неё не входят);
+#   - тома vault-approle-<team>: role_id/secret_id AppRole воркера команды.
+# Значения берутся из .env (не коммитится). Root-токен нужен только vault-init.
+name: sandbox-vault
+
+services:
+  vault:
+    image: hashicorp/vault:1.18
+    # Dev-режим: in-memory, авто-unseal. Только для песочницы!
+    # После перезапуска контейнера данные пропадают: снова запустите vault-init.
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_ROOT_TOKEN:?задайте VAULT_ROOT_TOKEN в .env}
+      VAULT_ADDR: http://127.0.0.1:8200
+    cap_add: [IPC_LOCK]
+    ports: ["8200:8200"]
+    volumes:
+      - vault-logs:/vault/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      vault-airflow:
+        aliases: [vault]
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 384m}
+    restart: unless-stopped
+
+  vault-init:
+    image: hashicorp/vault:1.18
+    entrypoint: ["/bin/sh", "/vault-init/init.sh"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
+      VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
+      TEAM_OPERA_WORKER_IP: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
+      TEAM_MDM_WORKER_IP: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
+      PG_HOST: ${PG_HOST}
+      PG_PORT: ${PG_PORT:-5432}
+      PG_DB: ${PG_DB:-postgres}
+      PG_SSLMODE: ${PG_SSLMODE:-disable}
+      PG_ADMIN_USER: ${PG_ADMIN_USER}
+      PG_ADMIN_PASSWORD: ${PG_ADMIN_PASSWORD}
+      MSSQL_HOST: ${MSSQL_HOST}
+      MSSQL_PORT: ${MSSQL_PORT:-1433}
+      MSSQL_DB: ${MSSQL_DB:-master}
+      MSSQL_ADMIN_USER: ${MSSQL_ADMIN_USER}
+      MSSQL_ADMIN_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
+      OPERA_PG_USER: ${OPERA_PG_USER:-opera_reader}
+      OPERA_PG_PASSWORD: ${OPERA_PG_PASSWORD:-}
+      MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
+      MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
+    volumes:
+      - ./vault:/vault-init:ro
+      - approle-team-opera:/out/team_opera
+      - approle-team-mdm:/out/team_mdm
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [vault-airflow]
+    depends_on:
+      vault:
+        condition: service_healthy
+    deploy:
+      resources:
+        # Меньше нельзя: бинарник vault большой, при 64m CLI зависает.
+        limits: {cpus: "0.5", memory: 256m}
+    restart: "no"
+
+networks:
+  # Общая сеть со стеком Airflow. Фиксированные IP воркеров (TEAM_*_WORKER_IP) лежат
+  # вне SANDBOX_IP_RANGE, поэтому их не займёт контейнер с динамическим адресом.
+  vault-airflow:
+    name: vault-airflow
+    ipam:
+      config:
+        - subnet: ${SANDBOX_SUBNET:-172.30.0.0/24}
+          ip_range: ${SANDBOX_IP_RANGE:-172.30.0.128/25}
+
+volumes:
+  vault-logs:
+  # Креды AppRole воркеров; стек Airflow подключает их как external.
+  approle-team-opera:
+    name: vault-approle-team_opera
+  approle-team-mdm:
+    name: vault-approle-team_mdm
