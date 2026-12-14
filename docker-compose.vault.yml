@@ -3,7 +3,7 @@
 #
 # Запускается ПЕРВЫМ: создаёт то, чем пользуется стек Airflow (docker-compose.airflow.yml):
 #   - сеть vault-airflow: в ней Vault и воркеры команд (webserver/scheduler в неё не входят);
-#   - тома vault-approle-<team>: role_id/secret_id AppRole воркера команды.
+#   - том vault-approle-mdm: role_id/secret_id AppRole воркера команды mdm.
 # Значения берутся из .env (не коммитится). Root-токен нужен только vault-init.
 name: sandbox-vault
 
@@ -41,29 +41,14 @@ services:
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
       VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
-      TEAM_OPERA_WORKER_IP: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
-      TEAM_MDM_WORKER_IP: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
+      MDM_WORKER_IP: ${MDM_WORKER_IP:-172.30.0.102}
       PG_HOST: ${PG_HOST}
       PG_PORT: ${PG_PORT:-5432}
-      PG_DB: ${PG_DB:-postgres}
-      PG_SSLMODE: ${PG_SSLMODE:-disable}
-      PG_ADMIN_USER: ${PG_ADMIN_USER}
-      PG_ADMIN_PASSWORD: ${PG_ADMIN_PASSWORD}
-      MSSQL_HOST: ${MSSQL_HOST}
-      MSSQL_PORT: ${MSSQL_PORT:-1433}
-      MSSQL_DB: ${MSSQL_DB:-master}
-      MSSQL_ADMIN_USER: ${MSSQL_ADMIN_USER}
-      MSSQL_ADMIN_PASSWORD: ${MSSQL_ADMIN_PASSWORD}
-      OPERA_PG_USER: ${OPERA_PG_USER:-opera_reader}
-      OPERA_PG_PASSWORD: ${OPERA_PG_PASSWORD:-}
       MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
       MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
-      - approle-team-opera:/out/team_opera
-      - approle-team-mdm:/out/team_mdm
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - approle-mdm:/out/mdm
     networks: [vault-airflow]
     depends_on:
       vault:
@@ -75,7 +60,7 @@ services:
     restart: "no"
 
 networks:
-  # Общая сеть со стеком Airflow. Фиксированные IP воркеров (TEAM_*_WORKER_IP) лежат
+  # Общая сеть со стеком Airflow. Фиксированный IP воркера (MDM_WORKER_IP) лежит
   # вне SANDBOX_IP_RANGE, поэтому их не займёт контейнер с динамическим адресом.
   vault-airflow:
     name: vault-airflow
@@ -86,8 +71,6 @@ networks:
 
 volumes:
   vault-logs:
-  # Креды AppRole воркеров; стек Airflow подключает их как external.
-  approle-team-opera:
-    name: vault-approle-team_opera
-  approle-team-mdm:
-    name: vault-approle-team_mdm
+  # Креды AppRole воркера mdm; стек Airflow подключает том как external.
+  approle-mdm:
+    name: vault-approle-mdm

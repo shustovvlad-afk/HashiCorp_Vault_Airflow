@@ -2,9 +2,7 @@
 # Версии фиксирует constraints-файл Airflow, поэтому здесь они не указаны.
 # После изменения пересоберите образ: docker compose -f docker-compose.airflow.yml up -d --build
 
-# Vault как secrets backend (VaultBackend, hvac). Уже есть в базовом образе.
+# hvac — клиент Vault для lib/vault_db. Приходит с провайдером hashicorp (есть в базовом образе).
 apache-airflow-providers-hashicorp
-# PostgresHook: pg_opera, pg_mdm. Уже есть в базовом образе.
+# PostgresHook для vault_db.postgres_hook. Уже есть в базовом образе.
 apache-airflow-providers-postgres
-# MsSqlHook: динамические учётки MS SQL (роль team_mdm_mssql).
-apache-airflow-providers-microsoft-mssql

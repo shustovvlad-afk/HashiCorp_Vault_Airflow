@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Перенос соединений из метабазы Airflow в Vault (KV v2) с удалением из метабазы.
+"""Перенос соединений из метабазы Airflow в Vault с удалением из метабазы.
+
+Соединение раскладывается по структуре airflow/<команда>/<сервер>/<база>/<учётка>:
+host, schema и login становятся частью пути, в секрете остаются password, port и conn_type.
+После переноса DAG вызывает vault_db.postgres_hook(server, database, login) вместо conn_id.
 
 Запуск в служебном контейнере airflow-cli (есть доступ и к метабазе, и к Vault):
 
     docker compose -f docker-compose.airflow.yml run --rm \\
       -e VAULT_TOKEN=<токен админа команды> \\
       airflow-cli python /scripts/migrate_connections.py \\
-      --team team_opera --conn-id my_pg --conn-id my_api [--dynamic-role my_pg=team_opera_pg] [--delete]
+      --team mdm --conn-id my_pg [--conn-id ...] [--delete]
 
-Без --delete соединения только копируются в Vault (удобно сначала проверить работу DAG-ов).
-С --dynamic-role логин и пароль в Vault не переносятся: их будет выдавать Database Secrets Engine.
+Без --delete соединения только копируются в Vault (удобно сначала перевести DAG-и).
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 
@@ -24,10 +26,8 @@ import hvac
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--team", required=True, help="команда: путь airflow/<team>/connections/")
+    p.add_argument("--team", required=True, help="папка команды: airflow/<team>/...")
     p.add_argument("--conn-id", action="append", required=True, help="conn_id (можно несколько раз)")
-    p.add_argument("--dynamic-role", action="append", default=[], metavar="CONN_ID=ROLE",
-                   help="выдавать учётку через database/creds/ROLE вместо хранения пароля")
     p.add_argument("--vault-addr", default=os.environ.get("VAULT_ADDR", "http://vault:8200"))
     p.add_argument("--mount-point", default="airflow")
     p.add_argument("--delete", action="store_true", help="удалить соединение из метабазы после переноса")
@@ -41,12 +41,12 @@ def main() -> int:
     if not token and not args.dry_run:
         print("Задайте VAULT_TOKEN (токен с политикой <team>-admin).", file=sys.stderr)
         return 2
-    dynamic = dict(item.split("=", 1) for item in args.dynamic_role)
 
     from airflow.models import Connection
     from airflow.utils.session import create_session
 
     client = hvac.Client(url=args.vault_addr, token=token) if not args.dry_run else None
+    failed = 0
 
     with create_session() as session:
         for conn_id in args.conn_id:
@@ -54,25 +54,19 @@ def main() -> int:
             if conn is None:
                 print(f"[skip] {conn_id}: нет в метабазе")
                 continue
+            missing = [f for f in ("host", "schema", "login", "password") if not getattr(conn, f)]
+            if missing:
+                print(f"[skip] {conn_id}: не заполнено {', '.join(missing)}")
+                failed += 1
+                continue
 
-            secret = {
-                "conn_type": conn.conn_type,
-                "host": conn.host,
-                "schema": conn.schema,
-                "port": conn.port,
-                "login": conn.login,
-                "password": conn.password,
-                "extra": conn.extra,
-            }
-            if conn_id in dynamic:
-                secret.pop("login")
-                secret.pop("password")
-                secret["vault_dynamic_role"] = dynamic[conn_id]
-            secret = {k: str(v) for k, v in secret.items() if v not in (None, "")}
-
-            path = f"{args.team}/connections/{conn_id}"
-            shown = {k: ("***" if k == "password" else v) for k, v in secret.items()}
-            print(f"[{'dry-run' if args.dry_run else 'put'}] {args.mount_point}/{path}: {json.dumps(shown, ensure_ascii=False)}")
+            path = f"{args.team}/{conn.host}/{conn.schema}/{conn.login}"
+            secret = {"password": conn.password, "conn_type": conn.conn_type}
+            if conn.port:
+                secret["port"] = str(conn.port)
+            shown = ", ".join(f"{k}={'***' if k == 'password' else v}" for k, v in secret.items())
+            print(f"[{'dry-run' if args.dry_run else 'put'}] {conn_id} -> {args.mount_point}/{path}: {shown}")
+            print(f"        в DAG: postgres_hook(server={conn.host!r}, database={conn.schema!r}, login={conn.login!r})")
             if args.dry_run:
                 continue
 
@@ -80,7 +74,7 @@ def main() -> int:
             if args.delete:
                 session.delete(conn)
                 print(f"[delete] {conn_id}: удалено из метабазы Airflow")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

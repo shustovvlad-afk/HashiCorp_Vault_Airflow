@@ -1,6 +1,9 @@
 #!/bin/sh
 # Первичная настройка Vault для песочницы. Идемпотентна: можно запускать повторно.
 # Выполняется в контейнере vault-init с root-токеном; Airflow этот токен не получает.
+#
+# Структура секретов (KV v2, mount airflow):
+#   airflow/<команда>/<сервер>/<база>/<учётка>  →  password [, port, conn_type]
 set -eu
 
 log() { echo "[vault-init] $*"; }
@@ -13,10 +16,9 @@ has audit file || vault audit enable file file_path=/vault/logs/audit.log
 log "аудит включён: /vault/logs/audit.log"
 
 # 2. Движки.
-has secrets airflow  || vault secrets enable -path=airflow -version=2 kv
-has secrets database || vault secrets enable database
-has auth approle     || vault auth enable approle
-has auth userpass    || vault auth enable userpass
+has secrets airflow || vault secrets enable -path=airflow -version=2 kv
+has auth approle    || vault auth enable approle
+has auth userpass   || vault auth enable userpass
 
 # 3. Политики.
 for p in /vault-init/policies/*.hcl; do
@@ -24,8 +26,8 @@ for p in /vault-init/policies/*.hcl; do
 done
 log "политики: $(vault policy list | tr '\n' ' ')"
 
-# 4. AppRole для воркера каждой команды.
-#    Токен и secret_id привязаны к IP воркера (token_bound_cidrs / secret_id_bound_cidrs).
+# 4. AppRole воркера команды. Токен и secret_id привязаны к IP воркера
+#    (token_bound_cidrs / secret_id_bound_cidrs): с другого адреса не сработают.
 setup_approle() {
   team=$1; ip=$2
   vault write "auth/approle/role/$team" \
@@ -39,64 +41,21 @@ setup_approle() {
   chmod 0400 "$out/role_id" "$out/secret_id"
   log "AppRole $team готова (привязка к $ip)"
 }
-setup_approle team_opera "$TEAM_OPERA_WORKER_IP"
-setup_approle team_mdm "$TEAM_MDM_WORKER_IP"
+setup_approle mdm "$MDM_WORKER_IP"
 
-# Администраторы секретов команд (люди): заводят и меняют секреты только своей команды.
-for team in team_opera team_mdm; do
-  vault write "auth/userpass/users/${team}_admin" \
-    password="$VAULT_TEAM_ADMIN_PASSWORD" token_policies="${team}-admin" token_ttl=1h >/dev/null
-done
-log "userpass: team_opera_admin, team_mdm_admin"
+# Администратор секретов команды (человек): заводит и меняет только секреты mdm.
+vault write auth/userpass/users/mdm_admin \
+  password="$VAULT_TEAM_ADMIN_PASSWORD" token_policies="mdm-admin" token_ttl=1h >/dev/null
+log "userpass: mdm_admin"
 
-# 5. Секреты команд в KV: у каждой команды одно соединение с логином и паролем
-#    к своей таблице в базе bi_teams (учётки создаёт scripts/setup_team_tables.sh).
-#    Других кредов в airflow/ нет.
-if [ -n "${OPERA_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_opera/connections/pg_opera \
-    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
-    login="$OPERA_PG_USER" password="$OPERA_PG_PASSWORD" \
-    description="Песочница: локальный PostgreSQL, база bi_teams, таблица opera.opera_data (только чтение)" >/dev/null
-else
-  log "ВНИМАНИЕ: OPERA_PG_PASSWORD не задан — pg_opera не записан"
-fi
+# 5. Секрет команды: учётка MDM_PG_USER к базе bi_teams на PG_HOST
+#    (учётку и таблицу mdm.mdm_data создаёт scripts/setup_team_tables.sh).
 if [ -n "${MDM_PG_PASSWORD:-}" ]; then
-  vault kv put airflow/team_mdm/connections/pg_mdm \
-    conn_type=postgres host="$PG_HOST" port="$PG_PORT" schema=bi_teams \
-    login="$MDM_PG_USER" password="$MDM_PG_PASSWORD" \
-    description="Песочница: локальный PostgreSQL, база bi_teams, таблица mdm.mdm_data (только чтение)" >/dev/null
+  path="airflow/mdm/${PG_HOST}/bi_teams/${MDM_PG_USER}"
+  vault kv put "$path" password="$MDM_PG_PASSWORD" port="$PG_PORT" conn_type=postgres >/dev/null
+  log "секрет записан: $path"
 else
-  log "ВНИМАНИЕ: MDM_PG_PASSWORD не задан — pg_mdm не записан"
-fi
-log "секреты команд записаны в KV airflow/"
-
-# 6. Динамические учётки БД. Если БД недоступна — предупреждаем и продолжаем:
-#    KV-секреты и разграничение работают и без неё.
-if vault write database/config/team_opera_pg \
-     plugin_name=postgresql-database-plugin \
-     connection_url="postgresql://{{username}}:{{password}}@${PG_HOST}:${PG_PORT}/${PG_DB}?sslmode=${PG_SSLMODE:-disable}" \
-     username="$PG_ADMIN_USER" password="$PG_ADMIN_PASSWORD" \
-     allowed_roles=team_opera_pg >/dev/null; then
-  vault write database/roles/team_opera_pg db_name=team_opera_pg \
-    creation_statements=@/vault-init/sql/postgres_create.sql \
-    default_ttl=5m max_ttl=15m >/dev/null
-  log "PostgreSQL ${PG_HOST}:${PG_PORT}/${PG_DB}: динамическая роль team_opera_pg (TTL 5m, max 15m)"
-else
-  log "ВНИМАНИЕ: не удалось подключиться к PostgreSQL ${PG_HOST}:${PG_PORT} — динамические учётки team_opera недоступны"
-fi
-
-sed "s/__MSSQL_DB__/${MSSQL_DB}/" /vault-init/sql/mssql_create.sql > /tmp/mssql_create.sql
-if vault write database/config/team_mdm_mssql \
-     plugin_name=mssql-database-plugin \
-     connection_url="sqlserver://{{username}}:{{password}}@${MSSQL_HOST}:${MSSQL_PORT}" \
-     username="$MSSQL_ADMIN_USER" password="$MSSQL_ADMIN_PASSWORD" \
-     allowed_roles=team_mdm_mssql >/dev/null; then
-  vault write database/roles/team_mdm_mssql db_name=team_mdm_mssql \
-    creation_statements=@/tmp/mssql_create.sql \
-    default_ttl=5m max_ttl=15m >/dev/null
-  log "MS SQL ${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}: динамическая роль team_mdm_mssql (TTL 5m, max 15m)"
-else
-  log "ВНИМАНИЕ: не удалось подключиться к MS SQL ${MSSQL_HOST}:${MSSQL_PORT} — динамические учётки team_mdm недоступны"
+  log "ВНИМАНИЕ: MDM_PG_PASSWORD не задан — секрет mdm не записан"
 fi
 
 log "готово"

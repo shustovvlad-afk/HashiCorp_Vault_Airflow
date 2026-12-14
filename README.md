@@ -1,89 +1,101 @@
 # Airflow + HashiCorp Vault: песочница
 
-Песочница к задаче из [AGENTS.md](AGENTS.md): пароли из соединений Airflow
-переезжают в Vault, каждая команда видит только свои секреты, а пароли к базам
-данных выдаются временно.
+Песочница к задаче из [AGENTS.md](AGENTS.md): пароли к базам данных не хранятся
+в Airflow. DAG знает только **сервер, базу и учётку**, а пароль в момент
+выполнения задачи выдаёт Vault через Python-модуль `vault_db`.
+
+```python
+from vault_db import postgres_hook
+
+hook = postgres_hook(server="pg-prod-01", database="bi_teams", login="mdm_reader")
+hook.get_first("SELECT ...")
+```
+
+Airflow о Vault не знает: secrets backend не настроен, в конфиге, метабазе и UI
+Airflow нет ни паролей, ни настроек Vault. Vault нужен только воркеру команды.
 
 ## Что это решает
 
 | Угроза | Что сделано в песочнице |
 |---|---|
-| Пароль лежит в метабазе Airflow, его видно в UI и через `airflow connections get` | Соединения хранятся в Vault (KV v2). В таблице `connection` паролей нет |
-| `print(conn.password)` в DAG-е | В логе выводится `***` (маскирование Airflow) |
-| Пароль всё-таки вытащили в обход маскирования (`password[::-1]`, base64 и т. п.) | Пароли к БД **временные**: Vault создаёт отдельную учётку на 5 минут (максимум 15) и затем удаляет её из базы. Украденный пароль быстро перестаёт работать |
-| DAG команды A читает секреты команды B | У каждой команды свой воркер, своя AppRole и своя политика Vault. Политика кластера Airflow не даёт отправить задачу в чужую очередь. Попытка чтения чужого секрета заканчивается ответом 403 |
+| Пароль лежит в метабазе Airflow, его видно в UI и через `airflow connections get` | Пароли лежат только в Vault (KV v2). В таблице `connection` паролей нет |
+| `print(password)` в DAG-е | В логе выводится `***` (модуль регистрирует пароль в маскировщике Airflow) |
+| DAG читает чужие секреты | Воркер команды входит в Vault своей AppRole, политика пускает только в `airflow/mdm/*`. Чужой путь — ответ 403. Папку команды задаёт воркер, а не DAG |
+| DAG отправляет задачу на чужой воркер | Политика кластера назначает очередь по папке DAG-а (`dags/mdm/` → очередь `mdm`) |
 | Утекли `role_id`/`secret_id` воркера | Вход и токен привязаны к IP воркера (`*_bound_cidrs`). С другого адреса Vault их не примет |
-| Непонятно, кто и когда читал секрет | В Vault включён аудит: каждое обращение пишется в журнал |
-| Все сидят в Airflow админами | Пользователи команд получают роли `team_opera`/`team_mdm`: только свои DAG-и, без доступа к Connections, Variables и чужим DAG-ам |
+| Непонятно, кто и когда читал секрет | В Vault включён аудит: каждое чтение пишется в журнал |
+| Все сидят в Airflow админами | Пользователь команды получает роль `mdm`: только свои DAG-и, без доступа к Connections и Variables |
+
+### Структура секретов в Vault
+
+```
+Secrets / airflow /                    ← KV v2
+  mdm /                                ← команда (политика mdm)
+    <имя хоста или сервера> /
+      <имя базы> /
+        <имя учётки>                   ← секрет
+            password    обязательно
+            port        необязательно (по умолчанию 5432)
+            conn_type   необязательно (по умолчанию postgres)
+```
+
+Хост, база и логин — это путь к секрету, в самом секрете их нет. В песочнице
+заведён один секрет: `airflow/mdm/host.docker.internal/bi_teams/mdm_reader`.
 
 ### Схема
 
 ```
-                 ┌────────────── Vault ───────────────┐
-                 │ KV airflow/team_opera/…/pg_opera   │
-                 │    airflow/team_mdm/…/pg_mdm       │
-                 │ database/creds/team_opera_pg  ─────┼──► ваш PostgreSQL
-                 │ database/creds/team_mdm_mssql ─────┼──► ваш MS SQL
-                 │ AppRole team_opera / team_mdm      │
-                 │ audit.log                          │
-                 └──────▲──────────────────▲──────────┘
-  AppRole team_opera    │                  │  AppRole team_mdm
-     (IP 172.30.0.101)  │                  │  (IP 172.30.0.102)
-┌───────────────────────┴──┐   ┌───────────┴──────────────┐
-│ worker-team-opera        │   │ worker-team-mdm          │
-│ очередь team_opera       │   │ очередь team_mdm         │
-│ соединение pg_opera      │   │ соединение pg_mdm        │
-└──▲──────────┬────────────┘   └─────────────┬──────────▲─┘
-   │          │ SQL                          │ SQL      │
-   │ ┌────────▼───────── PostgreSQL ─────────▼────────┐ │
-   │ │ испытуемые таблицы, база bi_teams:             │ │
-   │ │ opera.opera_data ◄─ только opera_reader        │ │
-   │ │ mdm.mdm_data     ◄─ только mdm_reader          │ │
-   │ │ чужая схема → permission denied                │ │
-   │ └────────────────────────────────────────────────┘ │
-   │           Redis (Celery)                           │
-┌──┴────────────────────────────────────────────────────┴──┐
-│ scheduler: DAG из dags/team_opera/ → очередь team_opera, │
-│            DAG из dags/team_mdm/   → очередь team_mdm    │
-│ webserver: без доступа к Vault                           │
-└──────────────────────────────────────────────────────────┘
+                  ┌────────────── Vault ───────────────┐
+                  │ KV airflow/mdm/<сервер>/<база>/<уч>│
+                  │ AppRole mdm (привязка к IP)        │
+                  │ audit.log                          │
+                  └───────────────▲────────────────────┘
+                     AppRole mdm  │ (IP 172.30.0.102)
+             ┌────────────────────┴──────────────────┐
+             │ worker-mdm, очередь mdm               │
+             │ from vault_db import postgres_hook    │──── SQL ───► PostgreSQL
+             └──────────▲────────────────────────────┘             bi_teams.mdm.mdm_data
+                        │ Redis (Celery)                           (только mdm_reader)
+┌───────────────────────┴───────────────────────────────┐
+│ scheduler: DAG из dags/mdm/ → очередь mdm             │
+│ webserver                    (оба без доступа к Vault)│
+└───────────────────────────────────────────────────────┘
 ```
 
 ## Что внутри
 
 | Путь | Назначение |
 |---|---|
-| `docker-compose.vault.yml` | Стек Vault: `vault` (dev) и `vault-init`. Создаёт сеть `vault-airflow` и тома `vault-approle-<team>` |
-| `docker-compose.airflow.yml` | Стек Airflow (CeleryExecutor): метабаза, Redis, webserver, scheduler, воркеры команд, служебный `airflow-cli` |
-| `vault/init.sh` | Настройка Vault: аудит, KV, AppRole, политики, Database Secrets Engine, демо-секреты |
-| `vault/policies/*.hcl` | Политики: `team_x` для воркеров, `team_x-admin` для людей |
-| `vault/sql/*.sql` | SQL, которым Vault создаёт временные учётки в PostgreSQL и MS SQL |
-| `lib/vault_team_backend/` | Secrets backend: штатный `VaultBackend` + AppRole из файлов + динамические учётки БД |
+| `docker-compose.vault.yml` | Стек Vault: `vault` (dev) и `vault-init`. Создаёт сеть `vault-airflow` и том `vault-approle-mdm` |
+| `docker-compose.airflow.yml` | Стек Airflow (CeleryExecutor): метабаза, Redis, webserver, scheduler, воркер `mdm`, служебный `airflow-cli` |
+| `vault/init.sh` | Настройка Vault: аудит, KV `airflow/`, AppRole `mdm`, userpass `mdm_admin`, секрет команды |
+| `vault/policies/*.hcl` | Политики: `mdm` для воркера (чтение), `mdm-admin` для человека (запись) |
+| `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)` |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а определяет очередь и права в UI |
-| `docker/airflow/` | Образ Airflow (+ провайдер MS SQL) и инициализация ролей и пользователей |
-| `dags/team_opera/`, `dags/team_mdm/` | Демо-DAG-и |
+| `docker/airflow/` | Образ Airflow (+ модуль `vault_db`), инициализация роли и пользователя `mdm` |
+| `dags/mdm/` | Демо-DAG `mdm_pg_own_table` и антипример `mdm_pg_before_vault` |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
-| `scripts/migrate_connections.py` | Перенос существующих соединений из Airflow в Vault |
+| `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по новой структуре |
+| `scripts/setup_team_tables.sh` | База `bi_teams`, таблица `mdm.mdm_data`, учётка `mdm_reader` |
 
 ## Быстрый старт
 
-Нужны Docker с Compose v2 (2.20+) и примерно 3 ГБ свободной памяти для Docker.
+Нужны Docker с Compose v2 (2.20+), около 2,5 ГБ свободной памяти для Docker и
+свой PostgreSQL (в песочнице — на хосте, `host.docker.internal`).
 
-Vault и Airflow — **два отдельных compose-стека**, их можно запускать, обновлять и
-останавливать независимо:
+Vault и Airflow — **два отдельных compose-стека**:
 
 | Стек | Файл | Проект | Сервисы |
 |---|---|---|---|
 | Vault | `docker-compose.vault.yml` | `sandbox-vault` | `vault`, `vault-init` |
-| Airflow | `docker-compose.airflow.yml` | `sandbox-airflow` | `airflow-db`, `redis`, `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `airflow-worker-team-opera`, `airflow-worker-team-mdm`, `airflow-cli` (профиль `tools`) |
+| Airflow | `docker-compose.airflow.yml` | `sandbox-airflow` | `airflow-db`, `redis`, `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `airflow-worker-mdm`, `airflow-cli` (профиль `tools`) |
 
 Связь стеков — только через то, что создаёт стек Vault:
 
-- **сеть `vault-airflow`**. В ней Vault и воркеры команд с фиксированными IP
-  (к ним привязаны AppRole). Webserver, scheduler, метабаза и Redis сидят во
-  внутренней сети стека Airflow и Vault не видят;
-- **тома `vault-approle-team_opera` / `vault-approle-team_mdm`** с `role_id` и
-  `secret_id` воркеров. Их заполняет `vault-init`.
+- **сеть `vault-airflow`**: в ней Vault и воркер `mdm` с фиксированным IP (к нему
+  привязана AppRole). Webserver, scheduler, метабаза и Redis — во внутренней
+  сети стека Airflow и Vault не видят;
+- **том `vault-approle-mdm`** с `role_id` и `secret_id` воркера. Его заполняет `vault-init`.
 
 Поэтому стек Vault запускается первым.
 
@@ -91,17 +103,17 @@ Vault и Airflow — **два отдельных compose-стека**, их мо
 
 | Сервис | CPU | Память | Обычно занято |
 |---|---|---|---|
-| `vault` | 0.5 | 384 МБ | ~190 МБ |
+| `vault` | 0.5 | 384 МБ | ~60 МБ + файловый кэш |
 | `vault-init` (разовый) | 0.5 | 256 МБ | — |
 | `airflow-db` | 0.5 | 256 МБ | ~95 МБ |
 | `redis` | 0.25 | 64 МБ | ~11 МБ |
 | `airflow-init` (разовый) | 1 | 768 МБ | — |
-| `airflow-webserver` (1 процесс gunicorn) | 1 | 1 ГБ | ~700 МБ |
-| `airflow-scheduler` (1 парсер DAG-ов) | 1 | 768 МБ | ~270 МБ |
-| `airflow-worker-team-*` (по 1 задаче) | 1 | 768 МБ | ~360 МБ |
+| `airflow-webserver` (1 процесс gunicorn) | 1 | 1 ГБ | ~730 МБ |
+| `airflow-scheduler` (1 парсер DAG-ов) | 1 | 768 МБ | ~250 МБ |
+| `airflow-worker-mdm` (1 задача) | 1 | 768 МБ | ~360 МБ |
 
-Всего в работе около 2,3 ГБ. Больше параллельности: `AIRFLOW_WORKER_CONCURRENCY` и
-`AIRFLOW_WEBSERVER_WORKERS` в `.env` (тогда поднимите и лимиты памяти).
+Больше параллельности: `AIRFLOW_WORKER_CONCURRENCY` и `AIRFLOW_WEBSERVER_WORKERS`
+в `.env` (тогда поднимите и лимиты памяти).
 
 ### 1. Настройка `.env`
 
@@ -109,91 +121,80 @@ Vault и Airflow — **два отдельных compose-стека**, их мо
 ./scripts/bootstrap_env.sh
 ```
 
-Скрипт создаст `.env` со случайными ключами. Затем откройте `.env` и укажите
-свои базы данных.
+Скрипт создаст `.env` со случайными ключами и паролем `MDM_PG_PASSWORD`. Затем
+укажите свой PostgreSQL:
 
-**Ваши PostgreSQL и MS SQL** (они у вас уже установлены):
-
-- `PG_HOST` / `MSSQL_HOST`: по умолчанию `host.docker.internal`, то есть машина,
-  на которой запущен Docker. Если базы работают в своих Docker-контейнерах,
-  укажите IP этих контейнеров или подключите контейнеры к сети песочницы.
-- `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`: пользователь с правом `CREATEROLE`.
-  Им Vault создаёт и удаляет временные учётки.
-- `MSSQL_ADMIN_USER` / `MSSQL_ADMIN_PASSWORD`: логин с правами создавать логины
-  и пользователей (`securityadmin` + `db_owner` в `MSSQL_DB`, проще всего `sa`).
-- Базы должны принимать подключения из Docker-сети. Для PostgreSQL:
-  `listen_addresses = '*'` и строка в `pg_hba.conf` для подсети Docker
+- `PG_HOST`: по умолчанию `host.docker.internal`, то есть машина, на которой
+  запущен Docker. Это же имя становится частью пути секрета в Vault и
+  значением `server` в DAG-е.
+- `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`: пользователь, которым
+  `setup_team_tables.sh` создаёт базу, таблицу и учётку. Vault и Airflow его не получают.
+- PostgreSQL должен принимать подключения из Docker-сети: `listen_addresses = '*'`
+  и строка в `pg_hba.conf` для подсети Docker
   (например, `host all all 172.16.0.0/12 scram-sha-256`).
-
-> Временные учётки получают только чтение: `SELECT` в схеме `public`
-> (PostgreSQL) и `db_datareader` (MS SQL). Права меняются в `vault/sql/*.sql`.
 
 ### 2. Запуск
 
 ```bash
-# 1) Vault: сеть vault-airflow, тома AppRole, настройка Vault (vault-init)
+# 1) Vault: сеть vault-airflow, том AppRole, настройка Vault (vault-init)
 docker compose -f docker-compose.vault.yml up -d
 # 2) Airflow
 docker compose -f docker-compose.airflow.yml up -d --build
+# 3) База bi_teams, таблица mdm.mdm_data, учётка mdm_reader (пароль из .env)
+./scripts/setup_team_tables.sh
 ```
 
-Проверьте, что Vault подключился к базам:
+Проверьте настройку Vault:
 
 ```bash
 docker compose -f docker-compose.vault.yml logs vault-init
 ```
 
-Должны быть строки `динамическая роль team_opera_pg` и `динамическая роль team_mdm_mssql`.
-Если вместо них `ВНИМАНИЕ: не удалось подключиться`, проверьте `PG_*`/`MSSQL_*`
-и доступность баз из Docker, затем перезапустите настройку:
-
-```bash
-docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
-```
+Должна быть строка `секрет записан: airflow/mdm/host.docker.internal/bi_teams/mdm_reader`.
 
 > Vault работает в dev-режиме и хранит данные в памяти. После **любого**
-> перезапуска контейнера `vault` (рестарт Docker, смена его настроек) Vault пустой:
-> выполните ту же команду. Она заново настроит Vault и выдаст воркерам новые
-> `secret_id`; стек Airflow перезапускать не нужно.
+> перезапуска контейнера `vault` (рестарт Docker, смена его настроек) Vault пустой.
+> Выполните:
+>
+> ```bash
+> docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
+> ```
+>
+> Команда заново настроит Vault и выдаст воркеру новый `secret_id`. Стек Airflow
+> перезапускать не нужно.
 
 ### 3. Демо-DAG-и
 
-Откройте Airflow: http://localhost:8080. Логины:
+Airflow: http://localhost:8080. Vault: http://localhost:8200.
 
 | Логин | Пароль | Что видит |
 |---|---|---|
-| `admin` | `AIRFLOW_ADMIN_PASSWORD` из `.env` | всё |
-| `team_opera` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_opera_*` |
-| `team_mdm` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `team_mdm_*` |
+| Airflow `admin` | `AIRFLOW_ADMIN_PASSWORD` из `.env` | всё |
+| Airflow `mdm` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `dags/mdm/` |
+| Vault `mdm_admin` (метод Username) | `VAULT_TEAM_ADMIN_PASSWORD` | только `airflow/mdm/` |
 
-В Vault у каждой команды одно соединение с логином и паролем к своей таблице:
-`airflow/team_opera/connections/pg_opera` и `airflow/team_mdm/connections/pg_mdm`.
-Учётки и таблицы в PostgreSQL создаёт скрипт (пароли берутся из `.env`):
+DAG-и появляются в списке примерно через минуту после запуска:
 
 ```bash
-./scripts/setup_team_tables.sh
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_pg_own_table
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_pg_own_table
 ```
 
-DAG-и появляются в списке примерно через минуту после запуска. Включите и
-запустите их в UI или из консоли:
+Что будет в логах `mdm_pg_own_table`:
 
-```bash
-for d in team_opera_pg_own_table team_mdm_pg_own_table team_opera_cross_team_attempt; do
-  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause $d
-  docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger $d
-done
+```
+read_own_table:
+  Подключение: host.docker.internal/bi_teams под mdm_reader
+  password: ***
+  Значение из mdm.mdm_data: Данные команды МДМ (mdm.mdm_data)
+check_isolation:
+  OK: в Vault нет секрета ***/mdm/host.docker.internal/bi_teams/postgres
+  OK: ***/other_team/any/db/user: Vault ответил 403 Forbidden
+  OK: список секретов ***/: 403 Forbidden
 ```
 
-Что будет в логах задач:
-
-- `team_opera_pg_own_table` / `team_mdm_pg_own_table`, задача `read_own_table`:
-  `Соединение: postgres://opera_reader@…/bi_teams`, `password: ***` и строка из
-  своей таблицы (`opera.opera_data` / `mdm.mdm_data`).
-- Там же задача `check_isolation` **успешна**, если чужая таблица отвечает
-  `permission denied for schema …`, а соединение чужой команды не найдено.
-- `team_opera_cross_team_attempt`: задача пытается прочитать секреты team_mdm и уйти
-  в очередь `team_mdm`. Она **успешна**, если доступа нет:
-  `OK: соединение pg_mdm недоступно`, `OK: Vault ответил 403 Forbidden`.
+`***` вместо `airflow` в путях — побочный эффект песочницы: пароль метабазы
+тоже `airflow`, и Airflow маскирует его в логах.
 
 ### 4. Проверка критериев готовности
 
@@ -204,22 +205,23 @@ done
 ```
 1. В метабазе Airflow нет паролей соединений
   [OK]   соединений с паролями: 0
-2. Воркер team_opera видит свои секреты и не видит секреты team_mdm
-  [OK]   свой секрет читается
-  [OK]   KV team_mdm: 403 Forbidden
-  [OK]   учётки БД team_mdm: 403 Forbidden
-3. Украденные role_id/secret_id не работают с другого адреса
-  [OK]   вход по AppRole team_opera с чужого IP отклонён
-4. Динамические учётки БД с коротким TTL
-  [OK]   PostgreSQL team_opera: TTL 300s
-5. Пароли в логах задач замаскированы
-  [OK]   в логах password: *** и нет значений паролей
+2. Airflow не зависит от Vault: secrets backend не настроен
+  [OK]   airflow-scheduler: secrets backend пуст
+  [OK]   airflow-webserver: secrets backend пуст
+  [OK]   airflow-worker-mdm: secrets backend пуст
+3. Воркер mdm получает доступ к своей базе и не видит чужие секреты
+  [OK]   postgres_hook(host.docker.internal/bi_teams/mdm_reader): подключение работает
+  [OK]   незаведённая учётка: секрета нет
+  [OK]   чужая папка airflow/other_team: 403 Forbidden
+4. Украденные role_id/secret_id не работают с другого адреса
+  [OK]   вход по AppRole mdm с чужого IP отклонён
+5. Пароль в логах задач замаскирован
+  [OK]   в логах password: *** и нет значения пароля
 6. Обращения к секретам пишутся в аудит Vault
-  [OK]   записей об чтении секретов команд: 38
-7. Учётки команд в PostgreSQL читают только свою таблицу (bi_teams)
-  [OK]   team_opera (pg_opera): читает opera.opera_data, к mdm.mdm_data нет доступа
-  [OK]   team_mdm (pg_mdm): читает mdm.mdm_data, к opera.opera_data нет доступа
+  [OK]   записей о чтении секретов mdm: 10
 ```
+
+Пункт 1 падает, пока в метабазе есть антипример `pg_vault_test_metastore` (см. AGENTS.md).
 
 Аудит-лог Vault:
 
@@ -229,81 +231,69 @@ docker compose -f docker-compose.vault.yml exec vault tail -f /vault/logs/audit.
 
 ### Остановка
 
-Сначала Airflow (он использует сеть и тома стека Vault), потом Vault:
+Сначала Airflow (он использует сеть и том стека Vault), потом Vault:
 
 ```bash
 docker compose -f docker-compose.airflow.yml down -v
 docker compose -f docker-compose.vault.yml down -v
 ```
 
-Vault в dev-режиме хранит данные в памяти, поэтому при следующем `up` всё
-настраивается заново.
-
 ## Как с этим работать
 
-### Добавить секрет команде
+### Добавить доступ к базе
 
-Администратор секретов команды входит в Vault (UI: http://localhost:8200,
-метод **Username**, пользователи `team_opera_admin` / `team_mdm_admin`, пароль
-`VAULT_TEAM_ADMIN_PASSWORD`) и создаёт секрет в своей папке.
-Чужие папки ему недоступны.
+1. Администратор секретов команды входит в Vault (UI http://localhost:8200,
+   метод **Username**, `mdm_admin`) и создаёт секрет
+   `airflow/mdm/<сервер>/<база>/<учётка>` с полем `password`
+   (и `port`, если не 5432). Из консоли:
 
-Обычное соединение (`conn_id` = имя секрета):
+   ```bash
+   vault kv put airflow/mdm/pg-prod-01/sales/sales_reader password='...'
+   ```
 
-```bash
-vault kv put airflow/team_opera/connections/my_api \
-  conn_type=http host=api.example.com login=svc password='...'
-```
+2. В DAG-е из папки `dags/mdm/`:
 
-Соединение с временной учёткой БД. Логина и пароля в секрете нет, вместо них
-указывается роль Database Secrets Engine:
+   ```python
+   from vault_db import postgres_hook
 
-```bash
-vault kv put airflow/team_opera/connections/my_pg \
-  conn_type=postgres host=db.example.com port=5432 schema=sales \
-  vault_dynamic_role=team_opera_pg
-```
+   hook = postgres_hook(server="pg-prod-01", database="sales", login="sales_reader")
+   rows = hook.get_records("SELECT ...")
+   ```
 
-Переменная (`Variable.get("my_token")`):
-
-```bash
-vault kv put airflow/team_opera/variables/my_token value='...'
-```
-
-В DAG-ах ничего менять не нужно: `BaseHook.get_connection("my_pg")`,
-`PostgresHook(postgres_conn_id="my_pg")` и `Variable.get(...)` работают как
-раньше.
+Ни соединения в Airflow, ни перезапуска не нужно. Если секрета нет,
+`postgres_hook` бросает `vault_db.SecretNotFound`.
 
 ### Перенести существующие соединения из Airflow
 
 ```bash
 T=$(docker compose -f docker-compose.vault.yml exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
-      vault login -field=token -method=userpass username=team_opera_admin)
+      vault login -field=token -method=userpass username=mdm_admin)
 ```
 
 ```bash
 docker compose -f docker-compose.airflow.yml run --rm -e VAULT_TOKEN="$T" \
   airflow-cli python /scripts/migrate_connections.py \
-  --team team_opera --conn-id my_pg --conn-id my_api \
-  --dynamic-role my_pg=team_opera_pg --delete
+  --team mdm --conn-id my_pg --conn-id my_pg2 --delete
 ```
 
-`airflow-cli` — служебный контейнер стека Airflow (профиль `tools`): он видит
-и метабазу, и Vault, но своей AppRole у него нет, токен передаётся явно.
-Без `--delete` соединения только копируются, а `--dry-run` показывает, что
-будет записано. С `--dynamic-role` логин и пароль в Vault не переносятся.
+Скрипт кладёт соединение в `airflow/mdm/<host>/<schema>/<login>` и печатает,
+какой вызов `postgres_hook(...)` подставить в DAG вместо `conn_id`. Без
+`--delete` соединения только копируются, `--dry-run` показывает, что будет
+записано. `airflow-cli` — служебный контейнер (профиль `tools`): он видит
+метабазу и Vault, токен передаётся явно.
 
-### Добавить новую команду (`team_c`)
+### Добавить вторую команду (`team_c`)
 
-1. `vault/policies/team_c.hcl` и `team_c-admin.hcl`: по образцу `team_opera`.
-2. `vault/init.sh`: `setup_approle team_c "$TEAM_C_WORKER_IP"`,
-   пользователь `team_c_admin`, роль БД (если нужна).
+Сейчас команда одна, но механизм разделения сохранён:
+
+1. `vault/policies/team_c.hcl` и `team_c-admin.hcl` — по образцу `mdm`.
+2. `vault/init.sh`: `setup_approle team_c "$TEAM_C_WORKER_IP"`, пользователь `team_c_admin`.
 3. `docker-compose.vault.yml`: том `approle-team-c` (`name: vault-approle-team_c`),
-   смонтировать его в `vault-init` как `/out/team_c`, передать `TEAM_C_WORKER_IP`.
+   смонтировать в `vault-init` как `/out/team_c`, передать `TEAM_C_WORKER_IP`.
 4. `docker-compose.airflow.yml`: тот же том как `external: true` и сервис
-   `airflow-worker-team-c` по образцу `airflow-worker-team-opera` (очередь
-   `team_c`, свой IP в сети `vault-airflow` вне `SANDBOX_IP_RANGE`,
-   `connections_path: team_c/connections`, лимиты ресурсов).
+   `airflow-worker-team-c` по образцу `airflow-worker-mdm` (очередь `team_c`,
+   `VAULT_KV_PREFIX: team_c`, свой IP в сети `vault-airflow` вне
+   `SANDBOX_IP_RANGE`, лимиты ресурсов).
 5. `config/airflow_local_settings.py`: добавить `team_c` в `TEAMS`.
 6. `docker/airflow/init.sh`: роль и пользователь `team_c`.
 7. Папка `dags/team_c/`.
@@ -317,21 +307,14 @@ docker compose -f docker-compose.airflow.yml run --rm -e VAULT_TOKEN="$T" \
 - **Доставка secret_id**: в песочнице он лежит в файле без срока действия.
   В промышленной среде лучше Vault Agent (auto-auth + response wrapping) или
   Kubernetes auth, а у secret_id должен быть TTL и ротация.
-- **Пароль администратора БД у Vault**: после настройки выполните
-  `vault write -f database/rotate-root/<имя>`. Тогда пароль `PG_ADMIN_USER` /
-  `MSSQL_ADMIN_USER` будет знать только Vault. В песочнице это не делается,
-  чтобы не сменить пароль вашей учётки.
-- **Код DAG-ов**: команда, которая может положить файл в `dags/team_opera/`,
-  получает доступ к секретам team_opera. Поэтому доступ к папкам DAG-ов (Git,
-  CODEOWNERS, ревью) должен быть разделён по командам. Свои секреты команда
-  по-прежнему может вывести в обход маскирования. Защита здесь в том, что
-  пароли БД временные, обращения видны в аудите, а чужие секреты недоступны.
-- **Статические секреты** (API-токены и т. п.) не временные: их нужно
-  регулярно менять. Для облаков у Vault есть свои движки (AWS, Azure, GCP)
-  с динамическими ключами.
+- **Пароль виден коду задачи.** `postgres_hook` выполняется в процессе задачи,
+  поэтому автор DAG-а может достать пароль в обход маскирования
+  (`hook.connection.password[::-1]`). Защита: доступ только к секретам своей
+  команды, привязка AppRole к IP, аудит каждого чтения и **регулярная смена
+  паролей** (поменять в БД и в Vault). Пароли статические: украденный работает
+  до смены. Следующий шаг — Database Secrets Engine (static или dynamic role).
+- **Код DAG-ов**: кто может положить файл в `dags/mdm/`, тот получает доступ к
+  секретам mdm. Доступ к папкам DAG-ов (Git, CODEOWNERS, ревью) должен быть
+  разделён по командам.
 - **Админы Airflow**: роль `Admin` даёт доступ ко всем DAG-ам и настройкам.
-  Командам нужно выдавать командные роли, а `Admin` оставить для платформенной
-  команды.
-- **Изоляция воркеров**: в песочнице все контейнеры на одном хосте. Для
-  сильной изоляции воркеры команд лучше разнести по разным хостам или
-  namespace-ам Kubernetes.
+  Командам — командные роли, `Admin` — платформенной команде.

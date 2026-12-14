@@ -18,8 +18,7 @@ sed -i.bak \
   -e "s|^AIRFLOW_FERNET_KEY=.*|AIRFLOW_FERNET_KEY=$(rand_b64)|" \
   -e "s|^AIRFLOW_WEBSERVER_SECRET_KEY=.*|AIRFLOW_WEBSERVER_SECRET_KEY=$(rand_hex)|" \
   -e "s|^VAULT_TEST_PG_PASSWORD=.*|VAULT_TEST_PG_PASSWORD=$(rand_hex)|" \
-  -e "s|^OPERA_PG_PASSWORD=.*|OPERA_PG_PASSWORD=$(rand_hex)|" \
   -e "s|^MDM_PG_PASSWORD=.*|MDM_PG_PASSWORD=$(rand_hex)|" \
   .env
 rm -f .env.bak
-echo "Создан .env. Проверьте параметры PG_* и MSSQL_* — это ваши базы данных."
+echo "Создан .env. Проверьте параметры PG_* — это ваш PostgreSQL."

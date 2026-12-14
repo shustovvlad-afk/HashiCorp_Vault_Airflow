@@ -2,11 +2,13 @@
 #   docker compose -f docker-compose.vault.yml up -d          # сначала Vault
 #   docker compose -f docker-compose.airflow.yml up -d --build
 #
-# От стека Vault нужны сеть vault-airflow и тома vault-approle-<team> (external).
-# В сеть Vault входят ТОЛЬКО воркеры команд; webserver, scheduler, БД и Redis —
+# От стека Vault нужны сеть vault-airflow и том vault-approle-mdm (external).
+# Airflow о Vault не знает: secrets backend не настроен. Пароли к базам DAG получает
+# через модуль lib/vault_db (from vault_db import postgres_hook) только на воркере mdm.
+# В сеть Vault входит ТОЛЬКО воркер mdm; webserver, scheduler, БД и Redis —
 # во внутренней сети airflow и Vault не видят.
-# Ресурсы урезаны под ноутбук (~3 ГБ в пике): 1 процесс gunicorn, 1 парсер DAG-ов,
-# по 1 задаче на воркер. Значения можно поднять через .env.
+# Ресурсы урезаны под ноутбук (~2 ГБ): 1 процесс gunicorn, 1 парсер DAG-ов,
+# 1 задача на воркер. Значения можно поднять через .env.
 name: sandbox-airflow
 
 x-airflow-common: &airflow-common
@@ -50,14 +52,6 @@ x-airflow-common: &airflow-common
   extra_hosts:
     - "host.docker.internal:host-gateway"
   networks: [airflow]
-
-x-team-backend: &team-backend-env
-  # Secrets backend есть ТОЛЬКО у воркеров команд. У webserver и scheduler его нет.
-  AIRFLOW__SECRETS__BACKEND: vault_team_backend.TeamVaultBackend
-
-x-worker-limits: &worker-limits
-  resources:
-    limits: {cpus: "1.0", memory: 768m}
 
 services:
   airflow-db:
@@ -139,56 +133,35 @@ services:
         limits: {cpus: "1.0", memory: 768m}
     restart: unless-stopped
 
-  airflow-worker-team-opera:
+  # Воркер команды mdm: слушает только очередь mdm, входит в Vault по AppRole mdm.
+  airflow-worker-mdm:
     <<: *airflow-common
-    command: celery worker --queues team_opera --celery-hostname team_opera@%h
+    command: celery worker --queues mdm --celery-hostname mdm@%h
     environment:
-      <<: [*airflow-env, *team-backend-env]
-      AIRFLOW__SECRETS__BACKEND_KWARGS: >-
-        {"url": "http://vault:8200", "auth_type": "approle",
-         "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
-         "mount_point": "airflow", "kv_engine_version": 2,
-         "connections_path": "team_opera/connections", "variables_path": "team_opera/variables",
-         "config_path": null}
+      <<: *airflow-env
+      # Для lib/vault_db. Папку команды задаёт воркер, а не DAG.
+      VAULT_ADDR: http://vault:8200
+      VAULT_KV_MOUNT: airflow
+      VAULT_KV_PREFIX: mdm
+      VAULT_ROLE_ID_FILE: /run/vault/role_id
+      VAULT_SECRET_ID_FILE: /run/vault/secret_id
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
       - airflow-logs:/opt/airflow/logs
-      - approle-team-opera:/run/vault:ro
+      - approle-mdm:/run/vault:ro
     networks:
       airflow: {}
       vault-airflow:
-        ipv4_address: ${TEAM_OPERA_WORKER_IP:-172.30.0.101}
+        ipv4_address: ${MDM_WORKER_IP:-172.30.0.102}
     depends_on: *airflow-deps
-    deploy: *worker-limits
-    restart: unless-stopped
-
-  airflow-worker-team-mdm:
-    <<: *airflow-common
-    command: celery worker --queues team_mdm --celery-hostname team_mdm@%h
-    environment:
-      <<: [*airflow-env, *team-backend-env]
-      AIRFLOW__SECRETS__BACKEND_KWARGS: >-
-        {"url": "http://vault:8200", "auth_type": "approle",
-         "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
-         "mount_point": "airflow", "kv_engine_version": 2,
-         "connections_path": "team_mdm/connections", "variables_path": "team_mdm/variables",
-         "config_path": null}
-    volumes:
-      - ./dags:/opt/airflow/dags:ro
-      - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
-      - airflow-logs:/opt/airflow/logs
-      - approle-team-mdm:/run/vault:ro
-    networks:
-      airflow: {}
-      vault-airflow:
-        ipv4_address: ${TEAM_MDM_WORKER_IP:-172.30.0.102}
-    depends_on: *airflow-deps
-    deploy: *worker-limits
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 768m}
     restart: unless-stopped
 
   # Разовые команды, которым нужны и метабаза, и Vault (scripts/migrate_connections.py).
-  # Без AppRole и secrets backend: токен передаётся явно (VAULT_TOKEN админа команды).
+  # Без AppRole: токен передаётся явно (VAULT_TOKEN админа команды).
   #   docker compose -f docker-compose.airflow.yml run --rm airflow-cli <команда>
   airflow-cli:
     <<: *airflow-common
@@ -212,10 +185,7 @@ networks:
 volumes:
   airflow-db:
   airflow-logs:
-  # Создаются стеком Vault; vault-init кладёт туда role_id/secret_id.
-  approle-team-opera:
-    name: vault-approle-team_opera
-    external: true
-  approle-team-mdm:
-    name: vault-approle-team_mdm
+  # Создаётся стеком Vault; vault-init кладёт туда role_id/secret_id.
+  approle-mdm:
+    name: vault-approle-mdm
     external: true
