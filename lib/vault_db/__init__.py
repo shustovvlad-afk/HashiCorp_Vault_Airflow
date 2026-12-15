@@ -16,7 +16,8 @@ DAG знает только сервер, базу и учётку. Пароль
         conn_type  необязательно (по умолчанию postgres)
 
 Команду (``mdm``) задаёт не DAG, а воркер: переменная окружения ``VAULT_KV_PREFIX``.
-В Vault воркер входит по своей AppRole (файлы ``role_id``/``secret_id``); политика
+В Vault воркер входит под ролью своей команды: по AppRole (файлы ``role_id``/``secret_id``,
+песочница) или через Kubernetes auth по токену ServiceAccount пода (prod). Политика
 пускает его только в ``airflow/<команда>/*``. Каждое чтение пишется в аудит Vault.
 
 Пароль регистрируется в маскировщике логов Airflow: ``print(password)`` даст ``***``.
@@ -27,10 +28,19 @@ AppRole к IP воркера, аудит чтений и регулярная с
 Настройки воркера (переменные окружения):
 
 * ``VAULT_ADDR`` — адрес Vault (по умолчанию ``http://vault:8200``);
-* ``VAULT_ROLE_ID_FILE`` / ``VAULT_SECRET_ID_FILE`` — файлы AppRole
-  (по умолчанию ``/run/vault/role_id`` и ``/run/vault/secret_id``);
+* ``VAULT_CACERT`` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ
+  (по умолчанию — системные корневые сертификаты);
 * ``VAULT_KV_MOUNT`` — mount KV v2 (по умолчанию ``airflow``);
-* ``VAULT_KV_PREFIX`` — папка команды в KV (обязательно, например ``mdm``).
+* ``VAULT_KV_PREFIX`` — папка команды в KV (обязательно, например ``mdm``);
+* ``VAULT_AUTH_METHOD`` — ``approle`` (по умолчанию) или ``kubernetes``.
+
+Для ``approle``: ``VAULT_ROLE_ID_FILE`` / ``VAULT_SECRET_ID_FILE`` — файлы AppRole
+(по умолчанию ``/run/vault/role_id`` и ``/run/vault/secret_id``).
+
+Для ``kubernetes``: ``VAULT_K8S_ROLE`` — роль в Vault (обязательно);
+``VAULT_K8S_MOUNT`` — путь метода (по умолчанию ``kubernetes``);
+``VAULT_K8S_TOKEN_FILE`` — токен ServiceAccount
+(по умолчанию ``/var/run/secrets/kubernetes.io/serviceaccount/token``).
 """
 
 from __future__ import annotations
@@ -109,12 +119,12 @@ def _read_secret(path: str) -> dict:
     from hvac.exceptions import Forbidden, InvalidPath
 
     mount = os.environ.get("VAULT_KV_MOUNT", "airflow")
-    client = hvac.Client(url=os.environ.get("VAULT_ADDR", "http://vault:8200"))
+    client = hvac.Client(
+        url=os.environ.get("VAULT_ADDR", "http://vault:8200"),
+        verify=os.environ.get("VAULT_CACERT") or True,
+    )
     try:
-        client.auth.approle.login(
-            role_id=_read_file("VAULT_ROLE_ID_FILE", "/run/vault/role_id"),
-            secret_id=_read_file("VAULT_SECRET_ID_FILE", "/run/vault/secret_id"),
-        )
+        _login(client)
         resp = client.secrets.kv.v2.read_secret_version(
             path=path, mount_point=mount, raise_on_deleted_version=True
         )
@@ -130,6 +140,26 @@ def _read_secret(path: str) -> dict:
             except Exception:  # noqa: BLE001 — токен и так истечёт по TTL
                 pass
     return resp["data"]["data"]
+
+
+def _login(client) -> None:
+    method = os.environ.get("VAULT_AUTH_METHOD", "approle").strip().lower()
+    if method == "approle":
+        client.auth.approle.login(
+            role_id=_read_file("VAULT_ROLE_ID_FILE", "/run/vault/role_id"),
+            secret_id=_read_file("VAULT_SECRET_ID_FILE", "/run/vault/secret_id"),
+        )
+    elif method == "kubernetes":
+        role = os.environ.get("VAULT_K8S_ROLE", "").strip()
+        if not role:
+            raise VaultDbError("VAULT_AUTH_METHOD=kubernetes, но не задан VAULT_K8S_ROLE")
+        client.auth.kubernetes.login(
+            role=role,
+            jwt=_read_file("VAULT_K8S_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+            mount_point=os.environ.get("VAULT_K8S_MOUNT", "kubernetes"),
+        )
+    else:
+        raise VaultDbError(f"VAULT_AUTH_METHOD={method!r}: поддерживаются approle и kubernetes")
 
 
 def _read_file(env: str, default: str) -> str:

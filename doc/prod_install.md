@@ -1,6 +1,6 @@
 # Подключение Vault к промышленному Airflow (Kubernetes, Helm)
 
-Инструкция для платформенной команды: как перевести соединения и переменные
+Инструкция для платформенной команды: как перевести пароли к базам данных
 промышленного Airflow в HashiCorp Vault. Архитектура и мотивация: статья
 «Airflow + Vault Архитектура» (https://kb.bi.group/c/K0I8sFxWUb, копия в
 [airflow_vault_architecture.html](airflow_vault_architecture.html)).
@@ -15,20 +15,50 @@
   адрес Vault — `https://vault.vault.svc:8200` (сервис `vault` в пространстве имён
   `vault`). Замените на свои.
 
+## Как устроено
+
+Airflow о Vault не знает: secrets backend не настраивается, соединений с паролями в
+Airflow нет. DAG указывает сервер, базу и учётку, а пароль в момент выполнения задачи
+берёт из Vault Python-модуль [vault_db](../lib/vault_db/__init__.py):
+
+```python
+from vault_db import postgres_hook
+
+hook = postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
+rows = hook.get_records("SELECT ...")
+```
+
+Секреты лежат в хранилище KV v2 `airflow`, путь задаёт команда, сервер, база и учётка:
+
+```text
+airflow/<команда>/<сервер>/<база>/<учётка>
+    password    обязательно
+    port        необязательно, по умолчанию 5432
+    conn_type   необязательно, по умолчанию postgres
+```
+
+Пример: `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`.
+
+Папку команды задаёт не DAG, а воркер: переменная окружения `VAULT_KV_PREFIX`. Воркер
+входит в Vault через Kubernetes auth по токену своего ServiceAccount, токен нужен только
+на время чтения секрета и сразу отзывается.
+
+`vault_db` пока умеет только PostgreSQL (`postgres_hook`). Соединения с MS SQL, Oracle,
+ClickHouse и другими системами остаются в Airflow, пока для них не добавлены свои функции.
+
 ## Что будет сделано на этом этапе
 
-Этап 1, один общий воркер:
+Этап 1, общий набор воркеров из Helm-чарта, одна папка команды `mdm`:
 
-- соединения и переменные хранятся в Vault (KV v2), в метабазе Airflow паролей нет;
+- пароли к PostgreSQL хранятся в Vault (KV v2), в метабазе Airflow их нет;
 - воркер входит в Vault через Kubernetes auth по своему ServiceAccount,
   без статических токенов в конфигурации;
 - каждое обращение к секрету пишется в аудит-лог Vault;
 - пароли маскируются в логах задач.
 
-Чего этап 1 **не даёт**: разграничения между командами. Общий воркер читает
-секреты всех команд, поэтому все секреты лежат в одной папке `airflow/shared/`.
-Разделение по командам (`airflow/team_opera/`, `airflow/team_mdm/`, отдельные
-воркеры и роли) и динамические учётки БД — этап 2, см. в конце документа.
+Чего этап 1 **не даёт**: разграничения между командами. Общий воркер выполняет DAG-и
+всех команд, поэтому любой DAG может прочитать секреты `airflow/mdm/`. Отдельные
+воркеры, роли и папки для каждой команды — этап 2, см. в конце документа.
 
 ## 0. Что выяснить про Vault
 
@@ -38,11 +68,11 @@
 | Вопрос | Как узнать | На что влияет |
 |---|---|---|
 | В каком кластере и пространстве имён работает Vault | `kubectl get pods -A -l app.kubernetes.io/name=vault`, `helm list -A` (релиз с чартом vault) | Вариант настройки Kubernetes auth (шаг 1.3) |
-| Адрес Vault для подов Airflow | `kubectl -n <ns-vault> get svc` — обычно `https://vault.<ns-vault>.svc:8200` | `url` в настройках воркера (шаг 3) |
-| Включён ли TLS и кто выпустил сертификат | `kubectl -n <ns-vault> exec vault-0 -- vault status` (поле `Address`, схема `https`), `openssl s_client -connect <адрес>:8200` | Нужен ли CA-сертификат (`verify`, шаг 3) |
+| Адрес Vault для подов Airflow | `kubectl -n <ns-vault> get svc` — обычно `https://vault.<ns-vault>.svc:8200` | `VAULT_ADDR` воркера (шаг 3) |
+| Включён ли TLS и кто выпустил сертификат | `kubectl -n <ns-vault> exec vault-0 -- vault status` (поле `Address`, схема `https`), `openssl s_client -connect <адрес>:8200` | Нужен ли CA-сертификат (`VAULT_CACERT`, шаг 3) |
 | Распечатан ли Vault, есть ли HA | `vault status`: `Sealed false`, `HA Enabled` | Готовность к работе; при `Sealed true` Vault не отвечает |
 | Кто администратор Vault, как получить токен с правами на настройку | Владельцы Vault | Без этого шаг 1 не выполнить |
-| Как люди входят в Vault (LDAP, OIDC, userpass) | `vault auth list` | Выдача политики `airflow-secrets-admin` (шаг 1.2) |
+| Как люди входят в Vault (LDAP, OIDC, userpass) | `vault auth list` | Выдача политики `mdm-admin` (шаг 1.2) |
 | Включён ли Kubernetes auth и для какого кластера | `vault auth list`, `vault read auth/kubernetes/config` | Можно ли переиспользовать или нужен новый путь, например `kubernetes-airflow` |
 | Есть ли хранилище `airflow` и что в нём | `vault secrets list`, `vault kv list airflow/` | Не затереть чужие данные (шаг 1.1) |
 | Включён ли аудит и куда он пишет | `vault audit list -detailed` | Шаг 1.1; лог должен лежать на постоянном томе (PVC) |
@@ -80,41 +110,44 @@ Vault перестаёт отвечать на запросы: следите з
 
 ### 1.2. Политики
 
-`airflow-worker.hcl` — воркер Airflow, только чтение:
+Файлы политик — в [vault/policies/](../vault/policies/).
+
+`mdm.hcl` — воркер Airflow, только чтение секретов команды:
 
 ```hcl
-path "airflow/data/shared/connections/*" {
-  capabilities = ["read"]
-}
-path "airflow/data/shared/variables/*" {
+path "airflow/data/mdm/*" {
   capabilities = ["read"]
 }
 ```
 
-`airflow-secrets-admin.hcl` — люди, которые заводят и меняют секреты:
+`mdm-admin.hcl` — люди, которые заводят и меняют секреты команды:
 
 ```hcl
-path "airflow/data/shared/*" {
+path "airflow/data/mdm/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
-path "airflow/metadata/shared/*" {
+path "airflow/metadata/mdm/*" {
   capabilities = ["list", "read", "delete"]
+}
+# Чтобы в UI можно было дойти до своей папки.
+path "airflow/metadata/" {
+  capabilities = ["list"]
 }
 ```
 
 ```bash
-vault policy write airflow-worker airflow-worker.hcl
-vault policy write airflow-secrets-admin airflow-secrets-admin.hcl
+vault policy write mdm vault/policies/mdm.hcl
+vault policy write mdm-admin vault/policies/mdm-admin.hcl
 ```
 
-Сегмент `data/` в путях политик обязателен: так KV v2 устроен в API. В командах
-`vault kv ...` его не пишут.
+Сегменты `data/` и `metadata/` в путях политик обязательны: так KV v2 устроен в API.
+В командах `vault kv ...` их не пишут.
 
-Политику `airflow-secrets-admin` выдайте администраторам секретов через ваш
-способ входа людей в Vault (LDAP, OIDC). Пример для LDAP-группы:
+Политику `mdm-admin` выдайте администраторам секретов команды через ваш способ
+входа людей в Vault (LDAP, OIDC). Пример для LDAP-группы:
 
 ```bash
-vault write auth/ldap/groups/<группа-администраторов> policies=airflow-secrets-admin
+vault write auth/ldap/groups/<группа-администраторов-mdm> policies=mdm-admin
 ```
 
 ### 1.3. Kubernetes auth
@@ -125,7 +158,7 @@ vault auth enable kubernetes
 
 Если Kubernetes auth уже включён для другого кластера, включите отдельный путь:
 `vault auth enable -path=kubernetes-airflow kubernetes`, и дальше везде пишите
-`auth/kubernetes-airflow/...`, а в настройках воркера добавьте `"auth_mount_point": "kubernetes-airflow"`.
+`auth/kubernetes-airflow/...`, а воркеру задайте `VAULT_K8S_MOUNT=kubernetes-airflow`.
 
 Настройка зависит от того, где работает Vault (шаг 0).
 
@@ -195,10 +228,10 @@ kubectl -n airflow get sa
 ```
 
 ```bash
-vault write auth/kubernetes/role/airflow-worker \
+vault write auth/kubernetes/role/mdm \
   bound_service_account_names=airflow-worker \
   bound_service_account_namespaces=airflow \
-  token_policies=airflow-worker \
+  token_policies=mdm \
   token_ttl=15m token_max_ttl=1h
 ```
 
@@ -206,33 +239,37 @@ vault write auth/kubernetes/role/airflow-worker \
 
 ## 2. Образ Airflow
 
-В `bi_prod_requirements.txt` нет провайдера HashiCorp, добавьте строку:
-
-```text
-apache-airflow-providers-hashicorp
-```
-
-Версию провайдера и `hvac` возьмите из constraints-файла Airflow 2.10.3 для
-вашей версии Python, чтобы не сломать остальные зависимости:
+Модулю `vault_db` нужны `hvac` (клиент Vault) и провайдер PostgreSQL. Провайдер уже
+есть в `bi_prod_requirements.txt`, добавьте `hvac`. Версию возьмите из
+constraints-файла Airflow 2.10.3 для вашей версии Python, чтобы не сломать остальные
+зависимости:
 
 ```bash
 curl -s https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt \
-  | grep -E '^(apache-airflow-providers-hashicorp|hvac)=='
+  | grep -E '^hvac=='
 ```
 
-и закрепите их в файле, например `apache-airflow-providers-hashicorp==<версия>`.
+и закрепите её в файле: `hvac==<версия>`.
+
+Сам модуль — папка [lib/vault_db/](../lib/vault_db/) этого репозитория. Положите её в
+образ и добавьте в `PYTHONPATH`, например в Dockerfile образа:
+
+```dockerfile
+COPY --chown=airflow:root lib/vault_db/ /opt/airflow/lib/vault_db/
+ENV PYTHONPATH="/opt/airflow/lib:${PYTHONPATH}"
+```
 
 Пересоберите образ так же, как собираете его сейчас, и опубликуйте с новым тегом.
 Проверка в собранном образе:
 
 ```bash
-docker run --rm <registry>/airflow:<новый-тег> airflow providers list | grep hashicorp
+docker run --rm <registry>/airflow:<новый-тег> python -c "import hvac, vault_db; print('ok')"
 ```
 
 ## 3. Helm values
 
-Secrets backend подключается **только у воркеров**. Тогда scheduler и webserver не
-ходят в Vault, а `airflow connections get` в их подах не покажет секреты из Vault.
+Переменные Vault получают **только воркеры**. Scheduler и webserver в Vault не ходят,
+secrets backend не настраивается.
 
 ```yaml
 images:
@@ -245,17 +282,18 @@ workers:
     create: true
     name: airflow-worker
   env:
-    - name: AIRFLOW__SECRETS__BACKEND
-      value: airflow.providers.hashicorp.secrets.vault.VaultBackend
-    - name: AIRFLOW__SECRETS__BACKEND_KWARGS
-      value: >-
-        {"url": "https://vault.vault.svc:8200",
-         "auth_type": "kubernetes", "kubernetes_role": "airflow-worker",
-         "mount_point": "airflow", "kv_engine_version": 2,
-         "connections_path": "shared/connections",
-         "variables_path": "shared/variables",
-         "config_path": null,
-         "verify": "/etc/ssl/vault/ca.crt"}
+    - name: VAULT_ADDR
+      value: https://vault.vault.svc:8200
+    - name: VAULT_CACERT
+      value: /etc/ssl/vault/ca.crt
+    - name: VAULT_AUTH_METHOD
+      value: kubernetes
+    - name: VAULT_K8S_ROLE
+      value: mdm
+    - name: VAULT_KV_MOUNT
+      value: airflow
+    - name: VAULT_KV_PREFIX
+      value: mdm
   extraVolumes:
     - name: vault-ca
       secret:
@@ -274,13 +312,15 @@ config:
 
 Пояснения:
 
-- `kubernetes_role` — роль из шага 1.4. Токен ServiceAccount backend читает сам из
-  `/var/run/secrets/kubernetes.io/serviceaccount/token`.
-- `verify` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ. Секрет
+- `VAULT_K8S_ROLE` — роль из шага 1.4. Токен ServiceAccount модуль читает сам из
+  `/var/run/secrets/kubernetes.io/serviceaccount/token`. Если Kubernetes auth включён по
+  другому пути (шаг 1.3), добавьте `VAULT_K8S_MOUNT`.
+- `VAULT_KV_PREFIX` — папка команды в Vault. Её задаёт воркер, а не DAG.
+- `VAULT_CACERT` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ. Секрет
   создаётся так: `kubectl -n airflow create secret generic vault-ca --from-file=ca.crt=<файл>`.
-  Если сертификат Vault публично доверенный, уберите `verify`, `extraVolumes` и
-  `extraVolumeMounts`.
-- `config_path: null` — настройки Airflow из Vault не читаются.
+  Если сертификат Vault публично доверенный, уберите `VAULT_CACERT`, `extraVolumes` и
+  `extraVolumeMounts`. `REQUESTS_CA_BUNDLE` для этого не используйте: он заменит
+  корневые сертификаты для всех HTTPS-запросов в задачах.
 - Имена ключей (`workers.env`, `workers.extraVolumes` и т. д.) сверьте с вашей
   версией чарта: `helm show values apache-airflow/airflow --version <версия-чарта>`.
   Если у вас в values уже есть `workers.env` или `config`, добавьте к ним, а не заменяйте.
@@ -292,29 +332,35 @@ helm upgrade airflow apache-airflow/airflow -n airflow \
   --version <текущая-версия-чарта> -f values.yaml
 ```
 
-Порядок поиска соединения у воркера: Vault → переменные окружения `AIRFLOW_CONN_*`
-→ метабаза. Пока соединения не перенесены, DAG-и продолжают работать на метабазе,
-поэтому шаг 3 можно выкатывать отдельно от переноса.
+Шаг 3 ничего не ломает: существующие DAG-и по-прежнему берут соединения из метабазы,
+пока их не перевели на `vault_db` (шаг 4).
 
 ### Проверка входа в Vault
 
+Заведите в Vault секрет для учётки, которая уже есть в базе (шаг 8), и проверьте из
+пода воркера:
+
 ```bash
 kubectl -n airflow exec -it <под-воркера> -- python -c "
-from airflow.hooks.base import BaseHook
-print(BaseHook.get_connection('<conn_id, уже лежащий в Vault>').host)"
+from vault_db import postgres_hook
+print(postgres_hook(server='<сервер>', database='<база>', login='<учётка>').get_first('SELECT current_user'))"
 ```
 
 В аудит-логе Vault должны появиться запросы `auth/kubernetes/login` и
-`airflow/data/shared/connections/<conn_id>`.
+`airflow/data/mdm/<сервер>/<база>/<учётка>`.
 
 ## 4. Перенос соединений из метабазы в Vault
 
-Секрет соединения в Vault — набор полей `conn_type`, `host`, `port`, `schema`,
-`login`, `password`, `extra`. Путь: `airflow/shared/connections/<conn_id>`.
+Соединение PostgreSQL раскладывается по пути: `host` → сервер, `schema` → база,
+`login` → учётка. В секрете остаются `password`, `port` и `conn_type`. Переносятся только
+соединения с заполненными `host`, `schema`, `login` и `password`.
+
+Указывайте в `--conn-id` только соединения PostgreSQL: скрипт перенесёт соединение
+любого типа, но `vault_db` пока умеет только `postgres_hook`.
 
 Перенос скриптом [scripts/migrate_connections.py](../scripts/migrate_connections.py):
 ему нужен доступ к метабазе (под scheduler), библиотека `hvac` (есть в образе после
-шага 2) и токен Vault с политикой `airflow-secrets-admin`.
+шага 2) и токен Vault с политикой `mdm-admin`.
 
 ```bash
 kubectl -n airflow cp scripts/migrate_connections.py <под-scheduler>:/tmp/migrate_connections.py
@@ -322,40 +368,52 @@ kubectl -n airflow cp scripts/migrate_connections.py <под-scheduler>:/tmp/mig
 kubectl -n airflow exec -it <под-scheduler> -- env \
   VAULT_ADDR=https://vault.vault.svc:8200 VAULT_TOKEN=<токен-администратора-секретов> \
   REQUESTS_CA_BUNDLE=<путь к CA Vault в поде, если нужен> \
-  python /tmp/migrate_connections.py --team shared --conn-id pg_bi_mdm --conn-id ... --dry-run
+  python /tmp/migrate_connections.py --team mdm --conn-id pg_bi_mdm --conn-id ... --dry-run
+```
+
+Для каждого соединения скрипт печатает путь в Vault и вызов, который нужно подставить в
+DAG вместо `conn_id`:
+
+```text
+[dry-run] pg_bi_mdm -> airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner: password=***, conn_type=postgres, port=5432
+        в DAG: postgres_hook(server='CLSBINDB02', database='bi_datamart_prod_01', login='svc_ddaa_owner')
 ```
 
 Порядок:
 
 1. `--dry-run`: посмотреть, что будет записано.
 2. Без `--dry-run`: скопировать в Vault. Соединения остаются и в метабазе.
-3. Проверить DAG-и, которые используют перенесённые соединения: воркер должен
-   брать их из Vault (запросы видны в аудит-логе).
-4. С `--delete`: скопировать ещё раз и удалить из метабазы.
+3. Перевести DAG-и, которые используют эти соединения, на `vault_db`:
+
+   ```python
+   # было
+   hook = PostgresHook(postgres_conn_id="pg_bi_mdm")
+   # стало
+   from vault_db import postgres_hook
+   hook = postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
+   ```
+
+   Операторы, которые принимают только `conn_id` (например, `SQLExecuteQueryOperator`),
+   замените задачей `@task`, которая вызывает `postgres_hook`.
+4. Проверить DAG-и: запросы видны в аудит-логе Vault, в логе задачи пароль — `***`.
+5. С `--delete`: скопировать ещё раз и удалить из метабазы.
 
 Токен администратора не оставляйте в истории shell и в поде: используйте
-короткоживущий токен (`vault token create -policy=airflow-secrets-admin -ttl=1h`).
-
-Переменные Airflow переносятся вручную:
-
-```bash
-vault kv put airflow/shared/variables/<key> value=<значение>
-airflow variables delete <key>   # в поде scheduler, после проверки
-```
+короткоживущий токен (`vault token create -policy=mdm-admin -ttl=1h`).
 
 ## 5. Убрать доступ к секретам в Airflow
 
-1. **Метабаза.** Проверьте, что в ней не осталось паролей:
+1. **Метабаза.** Проверьте, что в ней не осталось паролей PostgreSQL:
 
    ```sql
-   SELECT conn_id FROM connection WHERE password IS NOT NULL AND password <> '';
+   SELECT conn_id, conn_type FROM connection WHERE password IS NOT NULL AND password <> '';
    ```
 
-   Соединения без пароля (например, `spark_default`) можно оставить.
+   В результате могут остаться соединения других типов, которые `vault_db` пока не
+   поддерживает. Соединения без пароля (например, `spark_default`) можно оставить.
 
 2. **Переменные окружения.** Уберите `AIRFLOW_CONN_*` с паролями из values и
-   Kubernetes Secrets: они имеют приоритет над метабазой, но видны всем, у кого
-   есть `kubectl exec`.
+   Kubernetes Secrets: они видны всем, у кого есть `kubectl exec`.
 
 3. **Airflow RBAC.** У ролей команд заберите права на Connections и Variables
    (Security → List Roles): `can_read`, `can_edit`, `can_create`, `can_delete` на
@@ -370,55 +428,70 @@ airflow variables delete <key>   # в поде scheduler, после прове�
 
 | Что проверяем | Как |
 |---|---|
-| В метабазе нет паролей | SQL-запрос из шага 5 возвращает пустой результат |
-| Соединения берутся из Vault | В аудит-логе Vault есть `airflow/data/shared/connections/<conn_id>` от роли `airflow-worker` |
-| Пароль маскируется | DAG с `print(BaseHook.get_connection("<conn_id>").password)` выводит `***` |
-| Scheduler и webserver не читают Vault | `airflow connections get <conn_id>` в поде scheduler не находит соединение |
+| В метабазе нет паролей PostgreSQL | SQL-запрос из шага 5 не возвращает соединений `postgres` |
+| Пароли берутся из Vault | В аудит-логе Vault есть `airflow/data/mdm/<сервер>/<база>/<учётка>` от роли `mdm` |
+| Пароль маскируется | DAG с `print(postgres_hook(...).connection.password)` выводит `***` |
+| Незаведённую учётку Vault не выдаёт | `postgres_hook` с учёткой без секрета падает с `vault_db.SecretNotFound` |
+| Scheduler и webserver не ходят в Vault | В их подах нет переменных `VAULT_*`, их ServiceAccount не привязаны к роли `mdm` |
 | Аудит пишется | `tail /vault/logs/audit.log` на сервере Vault |
 
 ## 7. Откат
 
-1. Вернуть в values прежний тег образа и удалить `AIRFLOW__SECRETS__BACKEND*`
-   из `workers.env`, выполнить `helm upgrade`.
-2. Если соединения уже удалены из метабазы, восстановить их из Vault:
+DAG-и после шага 4 берут пароли из Vault, поэтому откат делается в обратном порядке:
+
+1. Вернуть соединения в метабазу из Vault (для каждого секрета):
 
    ```bash
-   vault kv get -format=json airflow/shared/connections/<conn_id>
-   airflow connections add <conn_id> --conn-json '<JSON из data.data>'
+   vault kv get -format=json airflow/mdm/<сервер>/<база>/<учётка>   # data.data: password, port
+   airflow connections add <conn_id> --conn-type postgres \
+     --conn-host <сервер> --conn-schema <база> --conn-login <учётка> \
+     --conn-port <port> --conn-password '<password>'
    ```
 
-Пока не выполнен шаг 4 с `--delete`, откат шага 3 ничего не ломает: соединения
-остаются в метабазе.
+   Команду `airflow connections add` выполнять в поде scheduler.
+2. Вернуть в DAG-ах `conn_id` вместо `postgres_hook(...)`.
+3. Вернуть в values прежний тег образа и удалить переменные `VAULT_*` из
+   `workers.env`, выполнить `helm upgrade`.
+
+Пока не выполнен шаг 4 с `--delete`, соединения остаются в метабазе и достаточно
+пунктов 2 и 3.
 
 ## 8. Добавить новый секрет
 
-Администратор секретов (политика `airflow-secrets-admin`):
+Администратор секретов команды (политика `mdm-admin`):
 
 ```bash
-vault kv put airflow/shared/connections/<conn_id> \
-  conn_type=postgres host=<host> port=5432 schema=<database> \
-  login=<login> password=<пароль>
+vault kv put airflow/mdm/<сервер>/<база>/<учётка> password='<пароль>' port=5432
 ```
 
-В Airflow ничего менять не нужно: воркер читает секрет при каждом обращении к
-соединению. В UI Airflow такое соединение не отображается.
+Или в UI Vault: Secrets → airflow → mdm → Create secret, путь
+`<сервер>/<база>/<учётка>`, поля `password` и, если порт не 5432, `port`.
 
-## Этап 2: разделение по командам и динамические учётки
+В Airflow ничего менять не нужно: DAG вызывает
+`postgres_hook(server="<сервер>", database="<база>", login="<учётка>")`, и воркер
+читает секрет при каждом вызове. Если та же учётка нужна в другой базе или на другом
+сервере, заводится отдельный секрет. Пароль меняется новой версией секрета
+(`vault kv put` с тем же путём) одновременно со сменой пароля в базе.
+
+## Этап 2: разделение по командам
 
 Следующие шаги, как в песочнице этого репозитория (см. [README.md](../README.md)):
 
 1. **Отдельные воркеры команд.** В Helm-чарте один набор воркеров, поэтому
    воркеры команд разворачиваются отдельными Deployment-ами со своими
-   ServiceAccount (`airflow-worker-team-opera`, `airflow-worker-team-mdm`),
-   командой `airflow celery worker -q <team>` и своим `connections_path`
-   (`team_opera/connections` и т. д.).
+   ServiceAccount (`airflow-worker-mdm`, `airflow-worker-<команда>`),
+   командой `airflow celery worker -q <команда>` и своими `VAULT_KV_PREFIX` и
+   `VAULT_K8S_ROLE`.
 2. **Маршрутизация задач.** Cluster policy
    [config/airflow_local_settings.py](../config/airflow_local_settings.py)
-   отправляет задачи DAG-ов из `dags/<team>/` в очередь `<team>`.
-3. **Vault.** Политики `team_opera`, `team_mdm` (см. [vault/policies/](../vault/policies/)),
-   по роли Kubernetes auth на каждую команду с привязкой к её ServiceAccount.
-   Секреты переносятся из `airflow/shared/` в `airflow/<team>/`.
-4. **Динамические учётки БД.** Database Secrets Engine и наш backend
-   [lib/vault_team_backend](../lib/vault_team_backend/__init__.py) в образе
-   (поле `vault_dynamic_role` в секрете соединения).
-5. **Ротация** статических паролей в системах, где динамические учётки недоступны.
+   отправляет задачи DAG-ов из `dags/<команда>/` в очередь `<команда>`.
+3. **Vault.** Для каждой команды своя папка `airflow/<команда>/`, политики
+   `<команда>` и `<команда>-admin` по образцу [vault/policies/](../vault/policies/) и
+   роль Kubernetes auth с привязкой к ServiceAccount её воркера. Общий набор воркеров
+   из Helm-чарта после этого теряет доступ к Vault (роль `mdm` привязывается к
+   `airflow-worker-mdm`).
+4. **Доступ к коду DAG-ов.** Кто может положить файл в `dags/<команда>/`, тот получает
+   секреты этой команды. Права на папки DAG-ов (Git, CODEOWNERS, ревью) разделяются
+   по командам.
+5. **Ротация паролей.** Регулярная смена паролей в базе и в Vault; дальше — Database
+   Secrets Engine (Vault сам меняет пароль или выдаёт временную учётку).

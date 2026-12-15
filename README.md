@@ -305,8 +305,10 @@ docker compose -f docker-compose.airflow.yml run --rm -e VAULT_TOKEN="$T" \
 - **Vault не в dev-режиме**: хранилище Raft или Consul, TLS, auto-unseal
   (KMS/HSM), отзыв root-токена после настройки. Сейчас Vault доступен по HTTP.
 - **Доставка secret_id**: в песочнице он лежит в файле без срока действия.
-  В промышленной среде лучше Vault Agent (auto-auth + response wrapping) или
-  Kubernetes auth, а у secret_id должен быть TTL и ротация.
+  В промышленной среде лучше Kubernetes auth: `vault_db` его поддерживает
+  (`VAULT_AUTH_METHOD=kubernetes`, `VAULT_K8S_ROLE`, CA-сертификат — `VAULT_CACERT`),
+  см. [doc/prod_install.md](doc/prod_install.md). Если остаётся AppRole — Vault Agent
+  (auto-auth + response wrapping), а у secret_id должен быть TTL и ротация.
 - **Пароль виден коду задачи.** `postgres_hook` выполняется в процессе задачи,
   поэтому автор DAG-а может достать пароль в обход маскирования
   (`hook.connection.password[::-1]`). Защита: доступ только к секретам своей
