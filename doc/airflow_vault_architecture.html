@@ -4,27 +4,70 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 23) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 25) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
 <body>
   <h1>Airflow + Vault Архитектура</h1>
   <p></p><div class="table-of-contents" data-toc-items='[{"text":"GIT","id":"93bf62ed-e8f5-46d8-a1db-bd5fa3d32f61","level":2,"children":[]},{"text":"Контекст проблемы","id":"d617fe0b-7656-4e28-803b-40acf594c095","level":2,"children":[{"text":"As is","id":"accb1b17-876c-4af3-8de8-b44a2cd368c0","level":3,"children":[]},{"text":"Как достать пароль","id":"0388bae4-e357-44a0-8f1f-e83e4e407aab","level":3,"children":[]},{"text":"Почему это критично","id":"378bba15-d82f-42a1-829c-cc33dac6d3bd","level":3,"children":[]},{"text":"Почему недостаточно просто перенести пароли в Vault","id":"22fbb8bb-c74d-4a55-8f5f-4d324e623178","level":3,"children":[]}]},{"text":"To be: авторизация через Vault","id":"1cb40b20-82a3-4654-8e58-a4f66307315d","level":2,"children":[{"text":"Структура секретов в Vault","id":"19da5131-a24a-418b-a5a3-3a462d423ed7","level":3,"children":[]},{"text":"Схема","id":"86b13cea-c0ea-48db-8086-d46a5716691f","level":3,"children":[]},{"text":"Кто и как входит в Vault","id":"3ffabd36-385b-49d5-8795-391c510d45d0","level":3,"children":[]},{"text":"Как задача получает пароль","id":"ddc777c9-9027-460d-86c3-fa3df24232d0","level":3,"children":[]},{"text":"Настройка воркера","id":"e930da19-60f7-4c14-86b4-06bee6e724e8","level":3,"children":[]},{"text":"Защита учётных данных AppRole","id":"d5ab92c9-fd2c-4979-8517-eb108aee3aef","level":3,"children":[]},{"text":"Что меняется для авторов DAG-ов","id":"f31e33e7-de6a-4265-863d-05e4d4e1a065","level":3,"children":[]},{"text":"Как это закрывает проблемы As is","id":"22e160af-abe5-4863-8937-5ec093dce1d1","level":3,"children":[]}]}]'><h2>Содержание:</h2></div><p></p>
-  <h2 id="93bf62ed-e8f5-46d8-a1db-bd5fa3d32f61">GIT</h2>
-  <p><a href="https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads" rel="noopener noreferrer nofollow"
-      target="_blank">https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads</a></p>
+  <h2 id="93bf62ed-e8f5-46d8-a1db-bd5fa3d32f61">GIT</h2><p><a href="https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads" rel="noopener noreferrer nofollow" target="_blank">https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads</a></p>
   <h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2>
-  <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3>
-  <p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong>
-    (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p>
-  <p><img alt="Соединение pg_bi_mdm в UI Airflow" height="396px" src="images/pg_bi_mdm.png" width="609px" /></p>
+  <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3><p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong> (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p>
+  <p><img alt="Соединение pg_bi_mdm в UI Airflow" height="396px" src="images/pg_bi_mdm.png" width="609px"/></p>
   <p><em>Пример такого соединение pg_bi_mdm в UI Airflow (Admin → Connections → Edit Connection)</em></p>
-  <p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое
-    значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p>
-  <h3 id="0388bae4-e357-44a0-8f1f-e83e4e407aab">Как достать пароль</h3>
-  <p>Любой, кто может положить DAG в Airflow, получает пароль из чужого соединения одной задачей:</p>
-  <pre height="400px" language="python" width="100%"><code class="language-python">import pendulum
+  <p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p>
+  <p>Как DAG работает с таким соединением сейчас — DAG <code>mdm_as_is</code> (<a href="https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/dags/mdm/as_is.py" rel="noopener noreferrer nofollow" target="_blank">dags/mdm/as_is.py</a>). DAG знает только <code>conn_id</code>, а хост, база, логин и пароль лежат в метабазе Airflow:</p>
+  <pre height="985px" language="python" width="100%"><code class="language-python">"""AS IS (антипример): соединение с паролем лежит в метабазе Airflow.
+
+DAG знает только conn_id ``pg_bi_mdm``. Само соединение (хост, база, логин и пароль)
+заведено в Admin -&gt; Connections, то есть в таблице ``connection`` метабазы. Его видит
+любой с доступом к Connections в UI или к ``airflow connections get``, а код DAG-а
+любой команды может его прочитать. Чтение нигде не фиксируется.
+
+В песочнице ``pg_bi_mdm`` смотрит в базу ``vault_test`` под ``vault_test_user``
+(scripts/setup_vault_test_db.sh). В prod это CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner.
+
+TO BE — DAG ``mdm_to_be`` (dags/mdm/to_be.py): conn_id нет, пароль выдаёт Vault.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from airflow.decorators import dag, task
+
+CONN_ID = "pg_bi_mdm"
+
+
+@dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "as-is"])
+def mdm_as_is():
+    @task
+    def read_via_conn_id() -&gt; str:
+        from airflow.hooks.base import BaseHook
+        from airflow.providers.postgres.hooks.postgres import PostgresHook
+
+        conn = BaseHook.get_connection(CONN_ID)
+        print(f"Соединение {CONN_ID} из метабазы Airflow: "
+              f"{conn.conn_type}://{conn.login}@{conn.host}:{conn.port}/{conn.schema}")
+        # В логе будет ***, но пароль лежит в метабазе и доступен коду любого DAG-а:
+        # любое преобразование (" ".join(...), [::-1], base64) обходит маскирование.
+        print("password:", conn.password)
+
+        row = PostgresHook(postgres_conn_id=CONN_ID).get_first(
+            "SELECT value FROM test ORDER BY id LIMIT 1"
+        )
+        if row is None:
+            raise ValueError(f"{conn.schema}.test пуста")
+        print(f"Значение из {conn.schema}.test:", row[0])
+        return row[0]
+
+    read_via_conn_id()
+
+
+mdm_as_is()</code></pre>
+  <h3 id="0388bae4-e357-44a0-8f1f-e83e4e407aab">Как достать пароль</h3><p>Любой, кто может положить DAG в Airflow, получает пароль из чужого соединения одной задачей:</p>
+  <pre height="383px" language="python" width="859px"><code class="language-python">import pendulum
 from airflow.decorators import dag, task
 from airflow.hooks.base import BaseHook
 
@@ -40,69 +83,16 @@ def leak_password():
     leak()
 
 
-leak_password()</code></pre>
-  <p>Маскирование в логах Airflow (<code>[core] hide_sensitive_var_conn_fields</code>) заменяет на <code>***</code>
-    только точное значение пароля. Любое преобразование обходит его: пробелы между символами, разворот строки, base64,
-    запись в файл или отправка во внешнюю систему.</p>
+leak_password()</code></pre><p>Маскирование в логах Airflow (<code>[core] hide_sensitive_var_conn_fields</code>) заменяет на <code>***</code> только точное значение пароля. Любое преобразование обходит его: пробелы между символами, разворот строки, base64, запись в файл или отправка во внешнюю систему.</p>
   <p>Другие способы получить тот же пароль:</p>
-  <ul>
-    <li>
-      <p>CLI: <code>airflow connections get &lt;conn_id&gt;</code> и <code>airflow connections export</code>;</p>
-    </li>
-    <li>
-      <p>REST API и UI Airflow для пользователей с правами на Connections;</p>
-    </li>
-    <li>
-      <p>переменные окружения <code>AIRFLOW_CONN_*</code> на воркерах;</p>
-    </li>
-    <li>
-      <p>прямое чтение метабазы. Пароль в ней зашифрован ключом Fernet, но ключ лежит в конфигурации Airflow на том же
-        сервере.</p>
-    </li>
-  </ul>
+  <ul><li><p>CLI: <code>airflow connections get &lt;conn_id&gt;</code> и <code>airflow connections export</code>;</p></li><li><p>REST API и UI Airflow для пользователей с правами на Connections;</p></li><li><p>переменные окружения <code>AIRFLOW_CONN_*</code> на воркерах;</p></li><li><p>прямое чтение метабазы. Пароль в ней зашифрован ключом Fernet, но ключ лежит в конфигурации Airflow на том же сервере.</p></li></ul>
   <h3 id="378bba15-d82f-42a1-829c-cc33dac6d3bd">Почему это критично</h3>
-  <ul>
-    <li>
-      <p>Airflow работает на промышленном сервере, и администраторами являются несколько команд.</p>
-    </li>
-    <li>
-      <p>Любой администратор или автор DAG-а может прочитать пароли других команд.</p>
-    </li>
-    <li>
-      <p>Пароли статические и живут долго: однажды утёкший пароль работает до ручной смены.</p>
-    </li>
-    <li>
-      <p>Чтение соединения нигде не фиксируется, поэтому утечку невозможно обнаружить.</p>
-    </li>
-  </ul>
-  <h3 id="22fbb8bb-c74d-4a55-8f5f-4d324e623178">Почему недостаточно просто перенести пароли в Vault</h3>
-  <p>Если только переключить Airflow на Vault как Secrets Backend, пароль перестанет храниться в метабазе. Но во время
-    выполнения задачи код DAG-а всё равно получит его в открытом виде и сможет вывести через <code>print()</code>.
-    Поэтому решение сочетает несколько мер:</p>
-  <ol>
-    <li>
-      <p>Пароли хранятся только в Vault, а не в метабазе Airflow.</p>
-    </li>
-    <li>
-      <p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p>
-    </li>
-    <li>
-      <p>Пароли регулярно меняются, а следующим шагом для баз данных станут учётные записи с коротким сроком жизни
-        (Database Secrets Engine). Выведенный в лог пароль быстро становится бесполезным.</p>
-    </li>
-    <li>
-      <p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.
-      </p>
-    </li>
-  </ol>
-  <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2>
-  <p>Пароли к базам данных хранятся только в Vault. В Airflow нет ни паролей, ни соединений, ни настроек Vault. DAG
-    указывает только сервер, базу и учётку, а пароль в момент выполнения задачи выдаёт Vault воркеру команды через
-    Python-модуль <code>vault_db</code>.</p>
-  <h3 id="19da5131-a24a-418b-a5a3-3a462d423ed7">Структура секретов в Vault</h3>
-  <p>Секреты лежат в хранилище KV v2 <code>airflow</code>. Путь к секрету состоит из команды, сервера, базы и
-    учётки:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">Secrets / airflow /                ← хранилище KV v2
+  <ul><li><p>Airflow работает на промышленном сервере, и администраторами являются несколько команд.</p></li><li><p>Любой администратор или автор DAG-а может прочитать пароли других команд.</p></li><li><p>Пароли статические и живут долго: однажды утёкший пароль работает до ручной смены.</p></li><li><p>Чтение соединения нигде не фиксируется, поэтому утечку невозможно обнаружить.</p></li></ul>
+  <h3 id="22fbb8bb-c74d-4a55-8f5f-4d324e623178">Почему недостаточно просто перенести пароли в Vault</h3><p>Если только переключить Airflow на Vault как Secrets Backend, пароль перестанет храниться в метабазе. Но во время выполнения задачи код DAG-а всё равно получит его в открытом виде и сможет вывести через <code>print()</code>. Поэтому решение сочетает несколько мер:</p>
+  <ol><li><p>Пароли хранятся только в Vault, а не в метабазе Airflow.</p></li><li><p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p></li><li><p>Пароли регулярно меняются, а следующим шагом для баз данных станут учётные записи с коротким сроком жизни (Database Secrets Engine). Выведенный в лог пароль быстро становится бесполезным.</p></li><li><p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.</p></li></ol>
+  <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2><p>Пароли к базам данных хранятся только в Vault. В Airflow нет ни паролей, ни соединений, ни настроек Vault. DAG указывает только сервер, базу и учётку, а пароль в момент выполнения задачи выдаёт Vault воркеру команды через Python-модуль <code>vault_db</code>.</p>
+  <h3 id="19da5131-a24a-418b-a5a3-3a462d423ed7">Структура секретов в Vault</h3><p>Секреты лежат в хранилище KV v2 <code>airflow</code>. Путь к секрету состоит из команды, сервера, базы и учётки:</p>
+  <pre height="263px" language="plaintext" width="792px"><code class="language-plaintext">Secrets / airflow /                ← хранилище KV v2
   mdm /                            ← команда (политика mdm)
     &lt;имя хоста сервера БД&gt; /
       &lt;имя базы данных&gt; /
@@ -110,144 +100,24 @@ leak_password()</code></pre>
             password    обязательно
             port        необязательно, по умолчанию 5432
             conn_type   необязательно, по умолчанию postgres</code></pre>
-  <ul>
-    <li>
-      <p>Один секрет — одна учётка в одной базе на одном сервере. Хост, база и логин задаются путём, в самом секрете
-        их нет.</p>
-    </li>
-    <li>
-      <p>Если та же учётка нужна в другой базе или на другом сервере, заводится отдельный секрет.</p>
-    </li>
-    <li>
-      <p>Каждая команда читает и изменяет только свою папку: <code>airflow/mdm/</code>. Новая команда получает свою
-        папку <code>airflow/&lt;команда&gt;/</code>, политику и воркер.</p>
-    </li>
-  </ul>
-  <p>Пример: сервер PostgreSQL <code>CLSBINDB02</code>, база <code>bi_datamart_prod_01</code>, учётка
-    <code>svc_ddaa_owner</code>. Путь секрета: <code>airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner</code>,
-    в нём поля <code>password</code>, <code>port</code> (5432) и <code>conn_type</code> (postgres).</p>
-  <p>DAG получает доступ к этой базе так: <code>postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01",
-    login="svc_ddaa_owner")</code>.</p>
-  <p><img alt="Секрет airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner в UI Vault" height="281px"
-      src="images/vault_secret_mdm.png" width="660px"></p>
-  <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
-  <p><img alt="Схема: Airflow и Vault, воркер mdm" src="images/airflow_vault_architecture.png" width="900px"
-      height="693px"></p>
+  <ul><li><p>Один секрет — одна учётка в одной базе на одном сервере. Хост, база и логин задаются путём, в самом секрете их нет.</p></li><li><p>Если та же учётка нужна в другой базе или на другом сервере, заводится отдельный секрет.</p></li><li><p>Каждая команда читает и изменяет только свою папку: <code>airflow/mdm/</code>. Новая команда получает свою папку <code>airflow/&lt;команда&gt;/</code>, политику и воркер.</p></li></ul><p>Пример: сервер PostgreSQL <code>CLSBINDB02</code>, база <code>bi_datamart_prod_01</code>, учётка <code>svc_ddaa_owner</code>. Путь секрета: <code>airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner</code>, в нём поля <code>password</code>, <code>port</code> (5432) и <code>conn_type</code> (postgres).</p>
+  <p>DAG получает доступ к этой базе так: <code>postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")</code>.</p>
+  <p><img alt="Секрет airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner в UI Vault" height="281px" src="images/vault_secret_mdm.png" width="660px"/></p>
+  <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3><p><img alt="Схема: Airflow и Vault, воркер mdm" height="693px" src="images/airflow_vault_architecture.png" width="900px"/></p>
   <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
-  <table style="min-width: 100px;">
-    <colgroup>
-      <col style="min-width: 25px;" />
-      <col style="min-width: 25px;" />
-      <col style="min-width: 25px;" />
-      <col style="min-width: 25px;" />
-    </colgroup>
-    <tbody>
-      <tr>
-        <th colspan="1" rowspan="1">
-          <p>Кто</p>
-        </th>
-        <th colspan="1" rowspan="1">
-          <p>Метод входа</p>
-        </th>
-        <th colspan="1" rowspan="1">
-          <p>Политика Vault</p>
-        </th>
-        <th colspan="1" rowspan="1">
-          <p>Что разрешено</p>
-        </th>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Воркер команды mdm</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>AppRole <code>mdm</code>, привязка к IP воркера</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p><code>mdm</code></p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>читать <code>airflow/mdm/*</code></p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Администратор секретов команды</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>логин и пароль (<code>mdm_admin</code>), в промышленной среде — LDAP или OIDC</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p><code>mdm-admin</code></p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>создавать, менять и удалять секреты только в <code>airflow/mdm/</code></p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Webserver и scheduler Airflow</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>не входят в Vault</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>—</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>—</p>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-  <p>Root-токен и статические токены Vault Airflow не получает.</p>
+  <table style="min-width: 100px;"><colgroup><col style="min-width: 25px;"/><col style="min-width: 25px;"/><col style="min-width: 25px;"/><col style="min-width: 25px;"/></colgroup><tbody><tr><th colspan="1" rowspan="1"><p>Кто</p></th><th colspan="1" rowspan="1"><p>Метод входа</p></th><th colspan="1" rowspan="1"><p>Политика Vault</p></th><th colspan="1" rowspan="1"><p>Что разрешено</p></th></tr><tr><td colspan="1" rowspan="1"><p>Воркер команды mdm</p></td><td colspan="1" rowspan="1"><p>AppRole <code>mdm</code>, привязка к IP воркера</p></td><td colspan="1" rowspan="1"><p><code>mdm</code></p></td><td colspan="1" rowspan="1"><p>читать <code>airflow/mdm/*</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Администратор секретов команды</p></td><td colspan="1" rowspan="1"><p>логин и пароль (<code>mdm_admin</code>), в промышленной среде — LDAP или OIDC</p></td><td colspan="1" rowspan="1"><p><code>mdm-admin</code></p></td><td colspan="1" rowspan="1"><p>создавать, менять и удалять секреты только в <code>airflow/mdm/</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Webserver и scheduler Airflow</p></td><td colspan="1" rowspan="1"><p>не входят в Vault</p></td><td colspan="1" rowspan="1"><p>—</p></td><td colspan="1" rowspan="1"><p>—</p></td></tr></tbody></table><p>Root-токен и статические токены Vault Airflow не получает.</p>
   <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает пароль</h3>
-  <ol>
-    <li>
-      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/mdm/</code> в очередь <code>mdm</code>. Это делает
-        политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя,
-        политика её перезапишет.</p>
-    </li>
-    <li>
-      <p>Очередь <code>mdm</code> слушает только воркер команды mdm.</p>
-    </li>
-    <li>
-      <p>Код DAG-а вызывает <code>postgres_hook(server=..., database=..., login=...)</code> из модуля
-        <code>vault_db</code>.</p>
-    </li>
-    <li>
-      <p>Модуль входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с
-        правами <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Токен нужен только на время
-        вызова и сразу отзывается.</p>
-    </li>
-    <li>
-      <p>Модуль читает секрет <code>airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt;</code>. Папку команды
-        (<code>mdm</code>) задаёт воркер переменной окружения <code>VAULT_KV_PREFIX</code>, а не DAG.</p>
-    </li>
-    <li>
-      <p>Модуль возвращает готовый <code>PostgresHook</code>. Пароль регистрируется в маскировщике логов Airflow:
-        <code>print(hook.connection.password)</code> выводит <code>***</code>.</p>
-    </li>
-    <li>
-      <p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p>
-    </li>
-  </ol>
-  <p>Если секрета для такой тройки сервер/база/учётка нет, модуль выдаёт ошибку <code>SecretNotFound</code>. Если
-    воркер mdm запросит секрет из чужой папки, Vault ответит <code>403 Forbidden</code>.</p>
-  <h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3>
-  <p>Secrets backend в Airflow не настраивается. Модулю <code>vault_db</code> нужны переменные окружения воркера
-    команды:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">VAULT_ADDR=http://vault:8200
+  <ol><li><p>Scheduler отправляет задачи DAG-а из папки <code>dags/mdm/</code> в очередь <code>mdm</code>. Это делает политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя, политика её перезапишет.</p></li><li><p>Очередь <code>mdm</code> слушает только воркер команды mdm.</p></li><li><p>Код DAG-а вызывает <code>postgres_hook(server=..., database=..., login=...)</code> из модуля <code>vault_db</code>.</p></li><li><p>Модуль входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с правами <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Токен нужен только на время вызова и сразу отзывается.</p></li><li><p>Модуль читает секрет <code>airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt;</code>. Папку команды (<code>mdm</code>) задаёт воркер переменной окружения <code>VAULT_KV_PREFIX</code>, а не DAG.</p></li><li><p>Модуль возвращает готовый <code>PostgresHook</code>. Пароль регистрируется в маскировщике логов Airflow: <code>print(hook.connection.password)</code> выводит <code>***</code>.</p></li><li><p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p></li></ol><p>Если секрета для такой тройки сервер/база/учётка нет, модуль выдаёт ошибку <code>SecretNotFound</code>. Если воркер mdm запросит секрет из чужой папки, Vault ответит <code>403 Forbidden</code>.</p>
+  <h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3><p>Secrets backend в Airflow не настраивается. Модулю <code>vault_db</code> нужны переменные окружения воркера команды:</p>
+  <pre height="201px" language="plaintext" width="764px"><code class="language-plaintext">VAULT_ADDR=http://vault:8200
 VAULT_KV_MOUNT=airflow
 VAULT_KV_PREFIX=mdm
 VAULT_ROLE_ID_FILE=/run/vault/role_id
-VAULT_SECRET_ID_FILE=/run/vault/secret_id</code></pre>
-  <p>Политика воркера mdm:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/mdm/*" {
+VAULT_SECRET_ID_FILE=/run/vault/secret_id</code></pre><p>Политика воркера mdm:</p>
+  <pre height="153px" language="plaintext" width="742px"><code class="language-plaintext">path "airflow/data/mdm/*" {
   capabilities = ["read"]
-}</code></pre>
-  <p>Политика администратора секретов mdm:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/mdm/*" {
+}</code></pre><p>Политика администратора секретов mdm:</p>
+  <pre height="277px" language="plaintext" width="753px"><code class="language-plaintext">path "airflow/data/mdm/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
 path "airflow/metadata/mdm/*" {
@@ -255,105 +125,111 @@ path "airflow/metadata/mdm/*" {
 }
 path "airflow/metadata/" {
   capabilities = ["list"]
-}</code></pre>
-  <p>Роль AppRole воркера:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/mdm \
+}</code></pre><p>Роль AppRole воркера:</p>
+  <pre height="171px" language="plaintext" width="758px"><code class="language-plaintext">vault write auth/approle/role/mdm \
   token_policies=mdm token_ttl=15m token_max_ttl=1h \
   token_bound_cidrs=&lt;IP воркера&gt;/32 secret_id_bound_cidrs=&lt;IP воркера&gt;/32</code></pre>
   <h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита учётных данных AppRole</h3>
-  <ul>
-    <li>
-      <p><code>role_id</code> и <code>secret_id</code> лежат в файлах на томе воркера, доступных только пользователю
-        Airflow. В конфигурации, переменных окружения и метабазе Airflow их нет.</p>
-    </li>
-    <li>
-      <p>Вход и выданный токен привязаны к IP воркера (<code>secret_id_bound_cidrs</code>,
-        <code>token_bound_cidrs</code>). Украденные <code>role_id</code> и <code>secret_id</code> с другого адреса не
-        работают.</p>
-    </li>
-    <li>
-      <p>Токен воркера живёт не дольше 15 минут (максимум 1 час) и отзывается сразу после чтения секрета.</p>
-    </li>
-    <li>
-      <p>В промышленной среде у <code>secret_id</code> должен быть срок жизни и ротация, а доставлять его лучше через
-        Vault Agent (auto-auth и response wrapping) или заменить AppRole на Kubernetes auth.</p>
-    </li>
-  </ul>
-  <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3>
-  <p>DAG кладётся в папку своей команды (<code>dags/mdm/</code>). Вместо <code>conn_id</code> DAG указывает сервер,
-    базу и учётку:</p>
-  <pre height="400px" language="python" width="100%"><code class="language-python">from vault_db import postgres_hook
+  <ul><li><p><code>role_id</code> и <code>secret_id</code> лежат в файлах на томе воркера, доступных только пользователю Airflow. В конфигурации, переменных окружения и метабазе Airflow их нет.</p></li><li><p>Вход и выданный токен привязаны к IP воркера (<code>secret_id_bound_cidrs</code>, <code>token_bound_cidrs</code>). Украденные <code>role_id</code> и <code>secret_id</code> с другого адреса не работают.</p></li><li><p>Токен воркера живёт не дольше 15 минут (максимум 1 час) и отзывается сразу после чтения секрета.</p></li><li><p>В промышленной среде у <code>secret_id</code> должен быть срок жизни и ротация, а доставлять его лучше через Vault Agent (auto-auth и response wrapping) или заменить AppRole на Kubernetes auth.</p></li></ul>
+  <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3><p>DAG кладётся в папку своей команды (<code>dags/mdm/</code>). Вместо <code>conn_id</code> DAG указывает сервер, базу и учётку:</p>
+  <pre height="189px" language="python" width="812px"><code class="language-python">from vault_db import postgres_hook
 
 hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="mdm_reader")
-row = hook.get_first("SELECT value FROM mdm.mdm_data LIMIT 1")</code></pre>
-  <p>Соединение в Airflow создавать не нужно. Новый доступ к базе — это новый секрет в Vault:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault kv put airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt; password='...'</code></pre>
-  <p>Существующие соединения переносятся из метабазы Airflow в Vault скриптом <code>migrate_connections.py</code>:
-    он кладёт соединение в <code>airflow/mdm/&lt;host&gt;/&lt;schema&gt;/&lt;login&gt;</code> и печатает вызов
-    <code>postgres_hook(...)</code>, который нужно подставить в DAG вместо <code>conn_id</code>.</p>
-  <p>Пользователи команд в UI Airflow получают роль своей команды (<code>mdm</code>): видят только DAG-и своей
-    команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной
-    команды.</p>
+row = hook.get_first("SELECT value FROM mdm.mdm_data LIMIT 1")</code></pre><p>Полный пример — DAG <code>mdm_to_be</code> (<a href="https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/dags/mdm/to_be.py" rel="noopener noreferrer nofollow" target="_blank">dags/mdm/to_be.py</a>). Задача <code>read_own_table</code> читает таблицу команды через <code>postgres_hook</code>, задача <code>check_isolation</code> проверяет, что Vault не выдаёт незаведённую учётку и не пускает воркер в чужую папку:</p>
+  <pre height="1825px" language="python" width="100%"><code class="language-python">"""TO BE: пароль DAG не знает — его выдаёт Vault через модуль vault_db.
+
+DAG указывает только сервер, базу и учётку. Модуль vault_db читает секрет
+airflow/&lt;команда&gt;/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt; (команду задаёт воркер: VAULT_KV_PREFIX=mdm)
+и отдаёт готовый PostgresHook. В метабазе, конфиге и UI Airflow соединения нет.
+
+В песочнице: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
+(БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
+В prod то же самое для бывшего соединения pg_bi_mdm:
+    postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
+
+Задача check_isolation УСПЕШНА, если Vault не отдаёт ни чужие секреты,
+ни незаведённые учётки.
+
+AS IS — DAG mdm_as_is (dags/mdm/as_is.py): conn_id и пароль в метабазе Airflow.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from airflow.decorators import dag, task
+
+SERVER = "host.docker.internal"  # имя сервера PostgreSQL (в песочнице — хост с Docker)
+DATABASE = "bi_teams"
+LOGIN = "mdm_reader"
+TABLE = "mdm.mdm_data"
+
+
+@dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "to-be", "vault"])
+def mdm_to_be():
+    @task
+    def read_own_table() -&gt; str:
+        from vault_db import postgres_hook
+
+        hook = postgres_hook(server=SERVER, database=DATABASE, login=LOGIN)
+        print(f"Подключение: {SERVER}/{DATABASE} под {LOGIN}")
+        # Даже если вывести пароль, в логе будет *** (маскирование Airflow).
+        print("password:", hook.connection.password)
+
+        row = hook.get_first(f"SELECT value FROM {TABLE} ORDER BY id LIMIT 1")
+        if row is None:
+            raise ValueError(f"таблица {TABLE} пуста")
+        print(f"Значение из {TABLE}:", row[0])
+        return row[0]
+
+    @task
+    def check_isolation() -&gt; None:
+        from pathlib import Path
+
+        import hvac
+        from airflow.exceptions import AirflowException
+        from vault_db import SecretNotFound, postgres_hook
+
+        # 1. Учётка, для которой администратор не завёл секрет, — Vault её не выдаст.
+        try:
+            postgres_hook(server=SERVER, database=DATABASE, login="postgres")
+        except SecretNotFound as e:
+            print(f"OK: {e}")
+        else:
+            raise AirflowException("УТЕЧКА: получена учётка postgres")
+
+        # 2. Своей AppRole напрямую в чужую папку: политика mdm пускает только в airflow/mdm/*.
+        client = hvac.Client(url="http://vault:8200")
+        client.auth.approle.login(
+            role_id=Path("/run/vault/role_id").read_text().strip(),
+            secret_id=Path("/run/vault/secret_id").read_text().strip(),
+        )
+        for path in ("other_team/any/db/user", "mdm"):
+            try:
+                client.secrets.kv.v2.read_secret_version(
+                    path=path, mount_point="airflow", raise_on_deleted_version=True
+                )
+            except hvac.exceptions.Forbidden:
+                print(f"OK: airflow/{path}: Vault ответил 403 Forbidden")
+            except hvac.exceptions.InvalidPath:
+                print(f"OK: airflow/{path}: секрета нет")
+            else:
+                raise AirflowException(f"УТЕЧКА: прочитан airflow/{path}")
+        try:
+            client.secrets.kv.v2.list_secrets(path="", mount_point="airflow")
+        except hvac.exceptions.Forbidden:
+            print("OK: список секретов airflow/: 403 Forbidden")
+        else:
+            raise AirflowException("УТЕЧКА: воркер видит список всех секретов airflow/")
+
+    read_own_table() &gt;&gt; check_isolation()
+
+
+mdm_to_be()</code></pre><p>Соединение в Airflow создавать не нужно. Новый доступ к базе — это новый секрет в Vault:</p>
+  <pre height="99px" language="plaintext" width="820px"><code class="language-plaintext">vault kv put airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt; password='...'</code></pre><p>Существующие соединения переносятся из метабазы Airflow в Vault скриптом <code>migrate_connections.py</code>: он кладёт соединение в <code>airflow/mdm/&lt;host&gt;/&lt;schema&gt;/&lt;login&gt;</code> и печатает вызов <code>postgres_hook(...)</code>, который нужно подставить в DAG вместо <code>conn_id</code>.</p>
+  <p>Пользователи команд в UI Airflow получают роль своей команды (<code>mdm</code>): видят только DAG-и своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной команды.</p>
   <h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3>
-  <table style="min-width: 50px;">
-    <colgroup>
-      <col style="min-width: 25px;" />
-      <col style="min-width: 25px;" />
-    </colgroup>
-    <tbody>
-      <tr>
-        <th colspan="1" rowspan="1">
-          <p>Было</p>
-        </th>
-        <th colspan="1" rowspan="1">
-          <p>Стало</p>
-        </th>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>Пароли хранятся только в Vault (KV v2). В Airflow нет ни соединений с паролями, ни настроек Vault</p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Любой автор DAG-а читает пароли других команд</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>У каждой команды своя папка в Vault, свой воркер, своя AppRole и своя политика. Чужой секрет —
-            <code>403 Forbidden</code></p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p><code>print(conn.password)</code> выводит пароль</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>В логе <code>***</code>. Обойти маскирование по-прежнему можно, поэтому доступ есть только к секретам
-            своей команды, а каждое чтение записывается в аудит</p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Пароли статические и живут долго</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>Пароли пока статические: их нужно регулярно менять в базе и в Vault. Следующий шаг — Database Secrets
-            Engine (Vault сам меняет пароль или выдаёт временную учётку)</p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Чтение пароля нигде не фиксируется</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>Каждое обращение к секрету записано в аудит-лог Vault</p>
-        </td>
-      </tr>
-    </tbody>
-  </table>
+  <table style="min-width: 50px;"><colgroup><col style="min-width: 25px;"/><col style="min-width: 25px;"/></colgroup><tbody><tr><th colspan="1" rowspan="1"><p>Было</p></th><th colspan="1" rowspan="1"><p>Стало</p></th></tr><tr><td colspan="1" rowspan="1"><p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p></td><td colspan="1" rowspan="1"><p>Пароли хранятся только в Vault (KV v2). В Airflow нет ни соединений с паролями, ни настроек Vault</p></td></tr><tr><td colspan="1" rowspan="1"><p>Любой автор DAG-а читает пароли других команд</p></td><td colspan="1" rowspan="1"><p>У каждой команды своя папка в Vault, свой воркер, своя AppRole и своя политика. Чужой секрет — <code>403 Forbidden</code></p></td></tr><tr><td colspan="1" rowspan="1"><p><code>print(conn.password)</code> выводит пароль</p></td><td colspan="1" rowspan="1"><p>В логе <code>***</code>. Обойти маскирование по-прежнему можно, поэтому доступ есть только к секретам своей команды, а каждое чтение записывается в аудит</p></td></tr><tr><td colspan="1" rowspan="1"><p>Пароли статические и живут долго</p></td><td colspan="1" rowspan="1"><p>Пароли пока статические: их нужно регулярно менять в базе и в Vault. Следующий шаг — Database Secrets Engine (Vault сам меняет пароль или выдаёт временную учётку)</p></td></tr><tr><td colspan="1" rowspan="1"><p>Чтение пароля нигде не фиксируется</p></td><td colspan="1" rowspan="1"><p>Каждое обращение к секрету записано в аудит-лог Vault</p></td></tr></tbody></table>
 </body>
 
 </html>
