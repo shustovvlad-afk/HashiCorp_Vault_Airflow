@@ -143,9 +143,16 @@ docker compose -f docker-compose.airflow.yml up -d --build
   контейнерах нет: используется свой PostgreSQL на хосте (`host.docker.internal`).
 - Контейнер `vault` в dev-режиме: после его пересоздания выполнить
   `docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init`.
-- В Vault `airflow/` хранится только секрет
-  `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader`. Новые креды заводить только по
-  поручению пользователя.
+- В Vault `airflow/` хранятся только эти секреты:
+  - `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` — рабочая учётка песочницы,
+    её пишет `vault-init`;
+  - `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner` — пример для
+    демонстрации структуры (`password`, `port=5432`, `conn_type=postgres`).
+    Пароль в нём придуманный, подключиться к `CLSBINDB02` с ним нельзя. Секрет
+    заведён вручную в Vault на сервере из `.env` (`URL`), `vault-init` его не
+    создаёт: после пересоздания dev-Vault его нужно завести заново.
+
+  Новые креды заводить только по поручению пользователя.
 
 ## Документация в базе знаний kb.bi.group
 
