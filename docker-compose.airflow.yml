@@ -108,7 +108,9 @@ services:
 
   airflow-webserver:
     <<: *airflow-common
-    command: webserver
+    # После `docker compose restart` в контейнере остаётся pid-файл прошлого запуска,
+    # и gunicorn падает с "Already running on PID ...". Удаляем его перед стартом.
+    command: ["bash", "-c", "rm -f /opt/airflow/airflow-webserver*.pid && exec airflow webserver"]
     ports: ["8080:8080"]
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
