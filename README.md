@@ -40,7 +40,9 @@ Secrets / airflow /                    ← KV v2
 ```
 
 Хост, база и логин — это путь к секрету, в самом секрете их нет. В песочнице
-заведён один секрет: `airflow/mdm/host.docker.internal/bi_teams/mdm_reader`.
+`vault-init` заводит два секрета: `airflow/mdm/host.docker.internal/bi_teams/mdm_reader`
+(рабочая учётка) и `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`
+(пример структуры, значения — `DATAMART_PG_*` в `.env`).
 
 ### Схема
 
@@ -150,7 +152,8 @@ docker compose -f docker-compose.airflow.yml up -d --build
 docker compose -f docker-compose.vault.yml logs vault-init
 ```
 
-Должна быть строка `секрет записан: airflow/mdm/host.docker.internal/bi_teams/mdm_reader`.
+Должны быть строки `секрет записан: airflow/mdm/host.docker.internal/bi_teams/mdm_reader`
+и `секрет записан: airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`.
 
 > Vault работает в dev-режиме и хранит данные в памяти. После **любого**
 > перезапуска контейнера `vault` (рестарт Docker, смена его настроек) Vault пустой.

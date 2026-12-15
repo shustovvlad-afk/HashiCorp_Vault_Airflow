@@ -58,4 +58,14 @@ else
   log "ВНИМАНИЕ: MDM_PG_PASSWORD не задан — секрет mdm не записан"
 fi
 
+# 6. Секрет команды: учётка DATAMART_PG_USER к базе DATAMART_PG_DB на DATAMART_PG_HOST
+#    (svc_ddaa_owner в bi_datamart_prod_01 на CLSBINDB02; учётка уже есть в БД).
+if [ -n "${DATAMART_PG_PASSWORD:-}" ]; then
+  path="airflow/mdm/${DATAMART_PG_HOST}/${DATAMART_PG_DB}/${DATAMART_PG_USER}"
+  vault kv put "$path" password="$DATAMART_PG_PASSWORD" port="$DATAMART_PG_PORT" conn_type=postgres >/dev/null
+  log "секрет записан: $path"
+else
+  log "ВНИМАНИЕ: DATAMART_PG_PASSWORD не задан — секрет ${DATAMART_PG_USER:-svc_ddaa_owner} не записан"
+fi
+
 log "готово"

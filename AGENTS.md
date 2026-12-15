@@ -148,9 +148,10 @@ docker compose -f docker-compose.airflow.yml up -d --build
     её пишет `vault-init`;
   - `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner` — пример для
     демонстрации структуры (`password`, `port=5432`, `conn_type=postgres`).
-    Пароль в нём придуманный, подключиться к `CLSBINDB02` с ним нельзя. Секрет
-    заведён вручную в Vault на сервере из `.env` (`URL`), `vault-init` его не
-    создаёт: после пересоздания dev-Vault его нужно завести заново.
+    Пароль в нём придуманный, подключиться к `CLSBINDB02` с ним нельзя. Его пишет
+    `vault-init` из `.env` (`DATAMART_PG_HOST`, `DATAMART_PG_PORT`,
+    `DATAMART_PG_DB`, `DATAMART_PG_USER`, `DATAMART_PG_PASSWORD`); без
+    `DATAMART_PG_PASSWORD` секрет не создаётся.
 
   Новые креды заводить только по поручению пользователя.
 

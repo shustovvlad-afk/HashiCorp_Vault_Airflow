@@ -46,6 +46,11 @@ services:
       PG_PORT: ${PG_PORT:-5432}
       MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
       MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
+      DATAMART_PG_HOST: ${DATAMART_PG_HOST:-CLSBINDB02}
+      DATAMART_PG_PORT: ${DATAMART_PG_PORT:-5432}
+      DATAMART_PG_DB: ${DATAMART_PG_DB:-bi_datamart_prod_01}
+      DATAMART_PG_USER: ${DATAMART_PG_USER:-svc_ddaa_owner}
+      DATAMART_PG_PASSWORD: ${DATAMART_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
       - approle-mdm:/out/mdm
