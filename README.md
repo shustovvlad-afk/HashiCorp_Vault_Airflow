@@ -7,7 +7,7 @@
 ```python
 from vault_db import postgres_hook
 
-hook = postgres_hook(server="pg-prod-01", database="bi_teams", login="mdm_reader")
+hook = postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
 hook.get_first("SELECT ...")
 ```
 
@@ -29,20 +29,36 @@ Airflow нет ни паролей, ни настроек Vault. Vault нуже�
 ### Структура секретов в Vault
 
 ```
-Secrets / airflow /                    ← KV v2
+Secrets / airflow /                    ← хранилище KV v2
   mdm /                                ← команда (политика mdm)
-    <имя хоста или сервера> /
-      <имя базы> /
-        <имя учётки>                   ← секрет
+    <имя хоста сервера БД> /
+      <имя базы данных> /
+        <учётка>                       ← секрет
             password    обязательно
             port        необязательно (по умолчанию 5432)
             conn_type   необязательно (по умолчанию postgres)
 ```
 
-Хост, база и логин — это путь к секрету, в самом секрете их нет. В песочнице
-`vault-init` заводит два секрета: `airflow/mdm/host.docker.internal/bi_teams/mdm_reader`
-(рабочая учётка) и `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`
-(пример структуры, значения — `DATAMART_PG_*` в `.env`).
+Пример: сервер PostgreSQL `CLSBINDB02`, база `bi_datamart_prod_01`, учётка
+`svc_ddaa_owner` → секрет `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`,
+в DAG-е — `postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")`.
+
+- Хост, база и логин — это путь к секрету, в самом секрете их нет.
+- Один секрет — одна учётка в одной базе на одном сервере. Та же учётка в другой
+  базе или на другом сервере — отдельный секрет.
+- Каждая команда читает и меняет только свою папку `airflow/<команда>/`. Сейчас
+  команда одна — `mdm`.
+- Пароль меняется новой версией секрета (тот же путь), одновременно со сменой
+  пароля в базе.
+
+Секреты песочницы (оба заводит `vault-init` из `.env`):
+
+| Секрет | Что это | Откуда значения |
+|---|---|---|
+| `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` | Рабочая учётка: её читает демо-DAG `mdm_pg_own_table` | `PG_HOST`, `PG_PORT`, `MDM_PG_USER`, `MDM_PG_PASSWORD` |
+| `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner` | Пример структуры на реальных именах. Пароль придуманный, подключиться с ним нельзя | `DATAMART_PG_HOST`, `DATAMART_PG_PORT`, `DATAMART_PG_DB`, `DATAMART_PG_USER`, `DATAMART_PG_PASSWORD` |
+
+Если пароль в `.env` пустой, `vault-init` этот секрет не создаёт.
 
 ### Схема
 
@@ -70,7 +86,7 @@ Secrets / airflow /                    ← KV v2
 |---|---|
 | `docker-compose.vault.yml` | Стек Vault: `vault` (dev) и `vault-init`. Создаёт сеть `vault-airflow` и том `vault-approle-mdm` |
 | `docker-compose.airflow.yml` | Стек Airflow (CeleryExecutor): метабаза, Redis, webserver, scheduler, воркер `mdm`, служебный `airflow-cli` |
-| `vault/init.sh` | Настройка Vault: аудит, KV `airflow/`, AppRole `mdm`, userpass `mdm_admin`, секрет команды |
+| `vault/init.sh` | Настройка Vault: аудит, KV `airflow/`, AppRole `mdm`, userpass `mdm_admin`, секреты `mdm_reader` и `svc_ddaa_owner` |
 | `vault/policies/*.hcl` | Политики: `mdm` для воркера (чтение), `mdm-admin` для человека (запись) |
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)` |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а определяет очередь и права в UI |
@@ -131,6 +147,9 @@ Vault и Airflow — **два отдельных compose-стека**:
   значением `server` в DAG-е.
 - `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`: пользователь, которым
   `setup_team_tables.sh` создаёт базу, таблицу и учётку. Vault и Airflow его не получают.
+- `DATAMART_PG_*`: сервер, база, учётка и пароль для примера
+  `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`. Без
+  `DATAMART_PG_PASSWORD` этот секрет не создаётся, на работу песочницы это не влияет.
 - PostgreSQL должен принимать подключения из Docker-сети: `listen_addresses = '*'`
   и строка в `pg_hba.conf` для подсети Docker
   (например, `host all all 172.16.0.0/12 scram-sha-256`).
@@ -248,10 +267,11 @@ docker compose -f docker-compose.vault.yml down -v
 1. Администратор секретов команды входит в Vault (UI http://localhost:8200,
    метод **Username**, `mdm_admin`) и создаёт секрет
    `airflow/mdm/<сервер>/<база>/<учётка>` с полем `password`
-   (и `port`, если не 5432). Из консоли:
+   (и `port`, если не 5432). В UI: Secrets → airflow → mdm → Create secret, путь
+   `<сервер>/<база>/<учётка>`. Из консоли, на примере `svc_ddaa_owner`:
 
    ```bash
-   vault kv put airflow/mdm/pg-prod-01/sales/sales_reader password='...'
+   vault kv put airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner password='...' port=5432
    ```
 
 2. В DAG-е из папки `dags/mdm/`:
@@ -259,7 +279,7 @@ docker compose -f docker-compose.vault.yml down -v
    ```python
    from vault_db import postgres_hook
 
-   hook = postgres_hook(server="pg-prod-01", database="sales", login="sales_reader")
+   hook = postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
    rows = hook.get_records("SELECT ...")
    ```
 
