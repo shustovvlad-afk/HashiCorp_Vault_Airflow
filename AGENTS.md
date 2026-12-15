@@ -112,11 +112,11 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)`. Настройки — env воркера (`VAULT_KV_PREFIX=mdm` и др.) |
 | `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` (`TEAMS = {"mdm"}`) |
 | `docker/airflow/` | Образ Airflow (зависимости — `requirements.txt`, модуль `vault_db`), инициализация роли и пользователя `mdm` |
-| `dags/mdm/` | `mdm_pg_own_table` (чтение своей таблицы через `vault_db` + проверка изоляции) и антипример `mdm_pg_before_vault` |
+| `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`: чтение своей таблицы через `vault_db` + проверка изоляции) и AS IS `mdm_as_is` (`as_is.py`) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по структуре `<team>/<host>/<schema>/<login>` |
 | `scripts/setup_team_tables.sh` | База `bi_teams`, таблица `mdm.mdm_data`, учётка `mdm_reader` (только `SELECT` на свою таблицу) |
-| `scripts/setup_vault_test_db.sh`, `dags/mdm/pg_before_vault.py` | Антипример «как было до Vault»: соединение `pg_vault_test_metastore` в метабазе Airflow |
+| `scripts/setup_vault_test_db.sh`, `dags/mdm/as_is.py` | Пример AS IS «как было до Vault»: соединение `pg_bi_mdm` в метабазе Airflow (в песочнице — база `vault_test`) |
 
 Проверка после изменений:
 
@@ -124,7 +124,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 docker compose -f docker-compose.vault.yml up -d            # сначала Vault
 docker compose -f docker-compose.airflow.yml up -d --build
 ./scripts/setup_team_tables.sh
-# запустить mdm_pg_own_table (README, шаг 3), затем:
+# запустить mdm_to_be (README, шаг 3), затем:
 ./scripts/check_sandbox.sh
 ```
 
@@ -202,7 +202,7 @@ Airflow нет вообще.
 |---|---|
 | PostgreSQL (`PG_HOST`), база `bi_teams` | схема `mdm`, таблица `mdm.mdm_data`, учётка `mdm_reader` (`USAGE` только на `mdm`, `SELECT` только на свою таблицу) |
 | Vault | `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader`: `password`, `port`, `conn_type=postgres` |
-| Airflow | DAG `mdm_pg_own_table` (`dags/mdm/pg_own_table.py`) |
+| Airflow | DAG `mdm_to_be` (`dags/mdm/to_be.py`) |
 | Метабаза и конфиг Airflow | ничего |
 
 У `PUBLIC` отозваны `CONNECT` к `bi_teams` и права на схемы. Пароль лежит только
@@ -216,8 +216,8 @@ Airflow нет вообще.
 # 2. Секрет в Vault
 docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
 # 3. DAG
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_pg_own_table
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_pg_own_table
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_to_be
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_to_be
 ```
 
 **Ожидаемый результат**
@@ -253,25 +253,29 @@ check_isolation:
 не сменят. Поэтому нужна регулярная ротация: смените `MDM_PG_PASSWORD` в `.env` и
 повторите шаги 1–2. Следующий шаг — Database Secrets Engine (static/dynamic role).
 
-### Для сравнения: как было до Vault (антипример)
+### Для сравнения: AS IS — как было до Vault
 
 Чтобы показать исходную проблему, заведено соединение **в метабазе Airflow**, как
 раньше: Admin → Connections. Оно смотрит в базу `vault_test` под `vault_test_user`
 (база и учётка создаются `scripts/setup_vault_test_db.sh`, пароль
 `VAULT_TEST_PG_PASSWORD` в `.env`; в Vault этой учётки нет).
 
+В prod соединение `pg_bi_mdm` — это `CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`;
+после переноса в Vault DAG вызывает
+`postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")`.
+
 | | До Vault | С Vault |
 |---|---|---|
-| Что знает DAG | `conn_id` `pg_vault_test_metastore` (в соединении — пароль) | сервер, база, учётка: `postgres_hook("host.docker.internal", "bi_teams", "mdm_reader")` |
+| Что знает DAG | `conn_id` `pg_bi_mdm` (в соединении — пароль) | сервер, база, учётка: `postgres_hook("host.docker.internal", "bi_teams", "mdm_reader")` |
 | Где пароль | таблица `connection` метабазы Airflow | `airflow/mdm/<сервер>/<база>/<учётка>` в Vault |
-| DAG | `mdm_pg_before_vault` (`dags/mdm/pg_before_vault.py`) | `mdm_pg_own_table` (`dags/mdm/pg_own_table.py`) |
+| DAG | `mdm_as_is` (`dags/mdm/as_is.py`) | `mdm_to_be` (`dags/mdm/to_be.py`) |
 | Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только код задачи на воркере mdm (политика Vault) и администратор секретов `mdm_admin` |
 | Аудит чтения | нет | аудит-лог Vault |
 
 Соединение в метабазе создаётся вручную, его нет в `init`-скриптах. Удалить его:
 
 ```bash
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections delete pg_vault_test_metastore
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections delete pg_bi_mdm
 ```
 
 **Пока это соединение существует, критерий «в таблице `connection` нет паролей»

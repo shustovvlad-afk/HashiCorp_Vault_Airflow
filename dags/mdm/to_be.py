@@ -1,12 +1,18 @@
-"""mdm: читает свою таблицу в PostgreSQL. Пароль DAG не знает — его выдаёт Vault.
+"""TO BE: пароль DAG не знает — его выдаёт Vault через модуль vault_db.
 
-DAG указывает только сервер, базу и учётку. Модуль vault_db берёт пароль из
-Vault (airflow/mdm/<сервер>/<база>/<учётка>) и отдаёт готовый PostgresHook.
-В метабазе, конфиге и UI Airflow этого соединения нет.
-Подготовка БД: scripts/setup_team_tables.sh; секрет в Vault пишет vault-init.
+DAG указывает только сервер, базу и учётку. Модуль vault_db читает секрет
+airflow/<команда>/<сервер>/<база>/<учётка> (команду задаёт воркер: VAULT_KV_PREFIX=mdm)
+и отдаёт готовый PostgresHook. В метабазе, конфиге и UI Airflow соединения нет.
+
+В песочнице: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
+(БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
+В prod то же самое для бывшего соединения pg_bi_mdm:
+    postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
 
 Задача check_isolation УСПЕШНА, если Vault не отдаёт ни чужие секреты,
 ни незаведённые учётки.
+
+AS IS — DAG mdm_as_is (dags/mdm/as_is.py): conn_id и пароль в метабазе Airflow.
 """
 
 from __future__ import annotations
@@ -21,8 +27,8 @@ LOGIN = "mdm_reader"
 TABLE = "mdm.mdm_data"
 
 
-@dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "vault"])
-def mdm_pg_own_table():
+@dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "to-be", "vault"])
+def mdm_to_be():
     @task
     def read_own_table() -> str:
         from vault_db import postgres_hook
@@ -81,4 +87,4 @@ def mdm_pg_own_table():
     read_own_table() >> check_isolation()
 
 
-mdm_pg_own_table()
+mdm_to_be()

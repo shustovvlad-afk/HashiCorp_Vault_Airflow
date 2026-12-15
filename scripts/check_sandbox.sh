@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Проверка критериев готовности из AGENTS.md на запущенной песочнице.
-# Запуск: ./scripts/check_sandbox.sh   (после запуска стеков Vault и Airflow и прогона mdm_pg_own_table)
+# Запуск: ./scripts/check_sandbox.sh   (после запуска стеков Vault и Airflow и прогона mdm_to_be)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,9 +53,9 @@ else
 fi
 
 echo "5. Пароль в логах задач замаскирован"
-logs=$(dc exec -T airflow-worker-mdm sh -c "cat /opt/airflow/logs/dag_id=mdm_pg_own_table/run_id=*/task_id=read_own_table/attempt=*.log 2>/dev/null")
+logs=$(dc exec -T airflow-worker-mdm sh -c "cat /opt/airflow/logs/dag_id=mdm_to_be/run_id=*/task_id=read_own_table/attempt=*.log 2>/dev/null")
 if [[ -z "$logs" ]]; then
-  bad "нет логов read_own_table — запустите DAG mdm_pg_own_table"
+  bad "нет логов read_own_table — запустите DAG mdm_to_be"
 elif grep -q "password: \*\*\*" <<<"$logs" && ! grep -qF -- "${MDM_PG_PASSWORD:-@@none@@}" <<<"$logs"; then
   ok "в логах password: *** и нет значения пароля"
 else

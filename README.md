@@ -91,7 +91,7 @@ Secrets / airflow /                    ← хранилище KV v2
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)` |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а определяет очередь и права в UI |
 | `docker/airflow/` | Образ Airflow (+ модуль `vault_db`), инициализация роли и пользователя `mdm` |
-| `dags/mdm/` | Демо-DAG `mdm_pg_own_table` и антипример `mdm_pg_before_vault` |
+| `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`, пароль из Vault) и AS IS `mdm_as_is` (`as_is.py`, соединение `pg_bi_mdm` в метабазе) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по новой структуре |
 | `scripts/setup_team_tables.sh` | База `bi_teams`, таблица `mdm.mdm_data`, учётка `mdm_reader` |
@@ -198,11 +198,11 @@ Airflow: http://localhost:8080. Vault: http://localhost:8200.
 DAG-и появляются в списке примерно через минуту после запуска:
 
 ```bash
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_pg_own_table
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_pg_own_table
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_to_be
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_to_be
 ```
 
-Что будет в логах `mdm_pg_own_table`:
+Что будет в логах `mdm_to_be`:
 
 ```
 read_own_table:
@@ -243,7 +243,7 @@ check_isolation:
   [OK]   записей о чтении секретов mdm: 10
 ```
 
-Пункт 1 падает, пока в метабазе есть антипример `pg_vault_test_metastore` (см. AGENTS.md).
+Пункт 1 падает, пока в метабазе есть соединение `pg_bi_mdm` из примера AS IS (см. AGENTS.md).
 
 Аудит-лог Vault:
 

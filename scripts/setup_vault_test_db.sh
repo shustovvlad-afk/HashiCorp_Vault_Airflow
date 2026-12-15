@@ -4,8 +4,8 @@
 # VAULT_TEST_PG_USER с правом только читать эту таблицу.
 # Идемпотентен: повторный запуск ничего не дублирует, пароль приводит к значению из .env.
 #
-# Нужен для антипримера «до Vault» (dags/mdm/pg_before_vault.py,
-# соединение pg_vault_test_metastore в метабазе Airflow). В Vault этой учётки нет.
+# Нужен для примера AS IS (dags/mdm/as_is.py,
+# соединение pg_bi_mdm в метабазе Airflow). В Vault этой учётки нет.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
