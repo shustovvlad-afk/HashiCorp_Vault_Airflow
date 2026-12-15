@@ -4,13 +4,13 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 18) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 19) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
 <body>
   <h1>Airflow + Vault Архитектура</h1>
-  <p></p><div class="table-of-contents" data-toc-items='[{"text":"Контекст проблемы","id":"d617fe0b-7656-4e28-803b-40acf594c095","level":2,"children":[{"text":"As is","id":"accb1b17-876c-4af3-8de8-b44a2cd368c0","level":3,"children":[]},{"text":"Как достать пароль","id":"0388bae4-e357-44a0-8f1f-e83e4e407aab","level":3,"children":[]},{"text":"Почему это критично","id":"378bba15-d82f-42a1-829c-cc33dac6d3bd","level":3,"children":[]},{"text":"Почему недостаточно просто перенести пароли в Vault","id":"22fbb8bb-c74d-4a55-8f5f-4d324e623178","level":3,"children":[]}]},{"text":"To be: авторизация через Vault","id":"1cb40b20-82a3-4654-8e58-a4f66307315d","level":2,"children":[{"text":"Команды в Vault","id":"19da5131-a24a-418b-a5a3-3a462d423ed7","level":3,"children":[]},{"text":"Схема","id":"86b13cea-c0ea-48db-8086-d46a5716691f","level":3,"children":[]},{"text":"Кто и как входит в Vault","id":"3ffabd36-385b-49d5-8795-391c510d45d0","level":3,"children":[]},{"text":"Как задача получает соединение","id":"ddc777c9-9027-460d-86c3-fa3df24232d0","level":3,"children":[]},{"text":"Настройка воркера","id":"e930da19-60f7-4c14-86b4-06bee6e724e8","level":3,"children":[]},{"text":"Защита учётных данных AppRole","id":"d5ab92c9-fd2c-4979-8517-eb108aee3aef","level":3,"children":[]},{"text":"Что меняется для авторов DAG-ов","id":"f31e33e7-de6a-4265-863d-05e4d4e1a065","level":3,"children":[]},{"text":"Как это закрывает проблемы As is","id":"22e160af-abe5-4863-8937-5ec093dce1d1","level":3,"children":[]}]}]'><h2>Содержание:</h2></div><p></p>
+  <p></p><div class="table-of-contents" data-toc-items='[{"text":"Контекст проблемы","id":"d617fe0b-7656-4e28-803b-40acf594c095","level":2,"children":[{"text":"As is","id":"accb1b17-876c-4af3-8de8-b44a2cd368c0","level":3,"children":[]},{"text":"Как достать пароль","id":"0388bae4-e357-44a0-8f1f-e83e4e407aab","level":3,"children":[]},{"text":"Почему это критично","id":"378bba15-d82f-42a1-829c-cc33dac6d3bd","level":3,"children":[]},{"text":"Почему недостаточно просто перенести пароли в Vault","id":"22fbb8bb-c74d-4a55-8f5f-4d324e623178","level":3,"children":[]}]},{"text":"To be: авторизация через Vault","id":"1cb40b20-82a3-4654-8e58-a4f66307315d","level":2,"children":[{"text":"Структура секретов в Vault","id":"19da5131-a24a-418b-a5a3-3a462d423ed7","level":3,"children":[]},{"text":"Схема","id":"86b13cea-c0ea-48db-8086-d46a5716691f","level":3,"children":[]},{"text":"Кто и как входит в Vault","id":"3ffabd36-385b-49d5-8795-391c510d45d0","level":3,"children":[]},{"text":"Как задача получает пароль","id":"ddc777c9-9027-460d-86c3-fa3df24232d0","level":3,"children":[]},{"text":"Настройка воркера","id":"e930da19-60f7-4c14-86b4-06bee6e724e8","level":3,"children":[]},{"text":"Защита учётных данных AppRole","id":"d5ab92c9-fd2c-4979-8517-eb108aee3aef","level":3,"children":[]},{"text":"Что меняется для авторов DAG-ов","id":"f31e33e7-de6a-4265-863d-05e4d4e1a065","level":3,"children":[]},{"text":"Как это закрывает проблемы As is","id":"22e160af-abe5-4863-8937-5ec093dce1d1","level":3,"children":[]}]}]'><h2>Содержание:</h2></div><p></p>
   <h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2>
   <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3>
   <p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong>
@@ -84,8 +84,8 @@ leak_password()</code></pre>
       <p>Каждая команда читает только свои секреты: отдельные пути, политики Vault и воркеры.</p>
     </li>
     <li>
-      <p>Для баз данных выдаются динамические учётные записи с коротким сроком жизни. Выведенный в лог пароль быстро
-        становится бесполезным.</p>
+      <p>Пароли регулярно меняются, а следующим шагом для баз данных станут учётные записи с коротким сроком жизни
+        (Database Secrets Engine). Выведенный в лог пароль быстро становится бесполезным.</p>
     </li>
     <li>
       <p>Каждое обращение к секрету записывается в аудит-лог Vault, поэтому утечку можно обнаружить и найти её источник.
@@ -93,22 +93,40 @@ leak_password()</code></pre>
     </li>
   </ol>
   <h2 id="1cb40b20-82a3-4654-8e58-a4f66307315d">To be: авторизация через Vault</h2>
-  <p>Пароли к внешним системам хранятся только в Vault. В Airflow нет ни паролей, ни токена Vault: воркер каждой команды
-    сам входит в Vault под своей ролью AppRole и получает только секреты своей команды.</p>
-  <h3 id="19da5131-a24a-418b-a5a3-3a462d423ed7">Команды в Vault</h3>
-  <p>В Vault заведены две команды: команда MDM и команда Opera. Секреты каждой команды лежат в отдельной папке
-    хранилища KV v2 <code>airflow</code>: <code>airflow/team_mdm/</code> и <code>airflow/team_opera/</code>.
-    Каждая команда читает и изменяет только свою папку.</p>
-  <p><img alt="Папки команд team_mdm и team_opera в хранилище airflow в UI Vault" src="images/vault_teams.png"
-      width="621px" height="370px"></p>
-  <p>Креды команды MDM</p>
-  <p><img alt="image.png" height="426px" src="images/vault_creds_team_mdm.png" width="660px"></p>
-  <p>Креды команды Opera</p>
-  <p><img alt="image.png" height="480px" src="images/vault_creds_team_opera.png" width="609px"></p>
-  <p></p>
+  <p>Пароли к базам данных хранятся только в Vault. В Airflow нет ни паролей, ни соединений, ни настроек Vault. DAG
+    указывает только сервер, базу и учётку, а пароль в момент выполнения задачи выдаёт Vault воркеру команды через
+    Python-модуль <code>vault_db</code>.</p>
+  <h3 id="19da5131-a24a-418b-a5a3-3a462d423ed7">Структура секретов в Vault</h3>
+  <p>Секреты лежат в хранилище KV v2 <code>airflow</code>. Путь к секрету состоит из команды, сервера, базы и
+    учётки:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">Secrets / airflow /                ← хранилище KV v2
+  mdm /                            ← команда (политика mdm)
+    &lt;имя хоста сервера БД&gt; /
+      &lt;имя базы данных&gt; /
+        &lt;учётка&gt;                   ← секрет
+            password    обязательно
+            port        необязательно, по умолчанию 5432
+            conn_type   необязательно, по умолчанию postgres</code></pre>
+  <ul>
+    <li>
+      <p>Один секрет — одна учётка в одной базе на одном сервере. Хост, база и логин задаются путём, в самом секрете
+        их нет.</p>
+    </li>
+    <li>
+      <p>Если та же учётка нужна в другой базе или на другом сервере, заводится отдельный секрет.</p>
+    </li>
+    <li>
+      <p>Каждая команда читает и изменяет только свою папку: <code>airflow/mdm/</code>. Новая команда получает свою
+        папку <code>airflow/&lt;команда&gt;/</code>, политику и воркер.</p>
+    </li>
+  </ul>
+  <p>Пример: секрет учётки <code>mdm_reader</code> к базе <code>bi_teams</code> на сервере
+    <code>host.docker.internal</code>, путь <code>airflow/mdm/host.docker.internal/bi_teams/mdm_reader</code>.</p>
+  <p><img alt="Секрет airflow/mdm/host.docker.internal/bi_teams/mdm_reader в UI Vault" height="287px"
+      src="images/vault_secret_mdm.png" width="660px"></p>
   <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3>
-  <p><img alt="Схема: Airflow и Vault, воркеры team_opera и team_mdm" src="images/airflow_vault_architecture.png"
-      width="900px" height="718px"></p>
+  <p><img alt="Схема: Airflow и Vault, воркер mdm" src="images/airflow_vault_architecture.png" width="900px"
+      height="693px"></p>
   <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
   <table style="min-width: 100px;">
     <colgroup>
@@ -134,30 +152,16 @@ leak_password()</code></pre>
       </tr>
       <tr>
         <td colspan="1" rowspan="1">
-          <p>Воркер team_opera</p>
+          <p>Воркер команды mdm</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>AppRole <code>team_opera</code></p>
+          <p>AppRole <code>mdm</code>, привязка к IP воркера</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p><code>team_opera</code></p>
+          <p><code>mdm</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>читать <code>airflow/team_opera/*</code>, получать учётки <code>database/creds/team_opera_pg</code></p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="1" rowspan="1">
-          <p>Воркер team_mdm</p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>AppRole <code>team_mdm</code></p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p><code>team_mdm</code></p>
-        </td>
-        <td colspan="1" rowspan="1">
-          <p>читать <code>airflow/team_mdm/*</code>, получать учётки <code>database/creds/team_mdm_mssql</code></p>
+          <p>читать <code>airflow/mdm/*</code></p>
         </td>
       </tr>
       <tr>
@@ -165,14 +169,13 @@ leak_password()</code></pre>
           <p>Администратор секретов команды</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>логин и пароль (<code>team_opera_admin</code>, <code>team_mdm_admin</code>), в промышленной среде — LDAP или OIDC
-          </p>
+          <p>логин и пароль (<code>mdm_admin</code>), в промышленной среде — LDAP или OIDC</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p><code>team_opera-admin</code>, <code>team_mdm-admin</code></p>
+          <p><code>mdm-admin</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>создавать, менять и удалять секреты только своей команды</p>
+          <p>создавать, менять и удалять секреты только в <code>airflow/mdm/</code></p>
         </td>
       </tr>
       <tr>
@@ -192,60 +195,64 @@ leak_password()</code></pre>
     </tbody>
   </table>
   <p>Root-токен и статические токены Vault Airflow не получает.</p>
-  <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает соединение</h3>
+  <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает пароль</h3>
   <ol>
     <li>
-      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/team_opera/</code> в очередь <code>team_opera</code>. Это делает
+      <p>Scheduler отправляет задачи DAG-а из папки <code>dags/mdm/</code> в очередь <code>mdm</code>. Это делает
         политика кластера Airflow (<code>airflow_local_settings.py</code>): указать в DAG-е чужую очередь нельзя,
         политика её перезапишет.</p>
     </li>
     <li>
-      <p>Очередь <code>team_opera</code> слушает только воркер <code>team_opera</code>.</p>
+      <p>Очередь <code>mdm</code> слушает только воркер команды mdm.</p>
     </li>
     <li>
-      <p>Воркер входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с правами
-        <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Vault выдаёт токен с политикой
-        <code>team_opera</code> на 15 минут (максимум 1 час).</p>
+      <p>Код DAG-а вызывает <code>postgres_hook(server=..., database=..., login=...)</code> из модуля
+        <code>vault_db</code>.</p>
     </li>
     <li>
-      <p>Код DAG-а вызывает <code>BaseHook.get_connection("pg_team_opera")</code>. Secrets backend читает секрет
-        <code>airflow/team_opera/connections/pg_team_opera</code> из KV v2.</p>
+      <p>Модуль входит в Vault по AppRole. <code>role_id</code> и <code>secret_id</code> он читает из файлов с
+        правами <code>0400</code>, а не из конфигурации Airflow или переменных окружения. Токен нужен только на время
+        вызова и сразу отзывается.</p>
     </li>
     <li>
-      <p>Если в секрете есть поле <code>vault_dynamic_role</code>, логина и пароля в нём нет. Backend запрашивает
-        временную учётку в Database Secrets Engine: Vault создаёт пользователя в базе на 5 минут (максимум 15) и удаляет
-        его после истечения срока.</p>
+      <p>Модуль читает секрет <code>airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt;</code>. Папку команды
+        (<code>mdm</code>) задаёт воркер переменной окружения <code>VAULT_KV_PREFIX</code>, а не DAG.</p>
     </li>
     <li>
-      <p>Пароль регистрируется в маскировщике логов Airflow: <code>print(conn.password)</code> выводит <code>***</code>.
-      </p>
+      <p>Модуль возвращает готовый <code>PostgresHook</code>. Пароль регистрируется в маскировщике логов Airflow:
+        <code>print(hook.connection.password)</code> выводит <code>***</code>.</p>
     </li>
     <li>
       <p>Каждое обращение к Vault записывается в аудит-лог: кто, когда и какой секрет запросил.</p>
     </li>
   </ol>
-  <p>Если воркер <code>team_opera</code> запросит секрет команды team_mdm, Vault ответит <code>403 Forbidden</code>.</p>
+  <p>Если секрета для такой тройки сервер/база/учётка нет, модуль выдаёт ошибку <code>SecretNotFound</code>. Если
+    воркер mdm запросит секрет из чужой папки, Vault ответит <code>403 Forbidden</code>.</p>
   <h3 id="e930da19-60f7-4c14-86b4-06bee6e724e8">Настройка воркера</h3>
-  <p>Secrets backend — штатный <code>VaultBackend</code> из <code>apache-airflow-providers-hashicorp</code>, расширенный
-    двумя возможностями: чтение AppRole из файлов и выдача динамических учёток БД по полю
-    <code>vault_dynamic_role</code>. Он подключён только у воркеров команд:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">AIRFLOW__SECRETS__BACKEND=vault_team_backend.TeamVaultBackend
-AIRFLOW__SECRETS__BACKEND_KWARGS={
-  "url": "http://vault:8200", "auth_type": "approle",
-  "role_id_file": "/run/vault/role_id", "secret_id_file": "/run/vault/secret_id",
-  "mount_point": "airflow", "kv_engine_version": 2,
-  "connections_path": "team_opera/connections", "variables_path": "team_opera/variables",
-  "config_path": null}</code></pre>
-  <p>Политика воркера team_opera:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/team_opera/*" {
-  capabilities = ["read"]
-}
-path "database/creds/team_opera_pg" {
+  <p>Secrets backend в Airflow не настраивается. Модулю <code>vault_db</code> нужны переменные окружения воркера
+    команды:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">VAULT_ADDR=http://vault:8200
+VAULT_KV_MOUNT=airflow
+VAULT_KV_PREFIX=mdm
+VAULT_ROLE_ID_FILE=/run/vault/role_id
+VAULT_SECRET_ID_FILE=/run/vault/secret_id</code></pre>
+  <p>Политика воркера mdm:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/mdm/*" {
   capabilities = ["read"]
 }</code></pre>
+  <p>Политика администратора секретов mdm:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">path "airflow/data/mdm/*" {
+  capabilities = ["create", "read", "update", "delete"]
+}
+path "airflow/metadata/mdm/*" {
+  capabilities = ["list", "read", "delete"]
+}
+path "airflow/metadata/" {
+  capabilities = ["list"]
+}</code></pre>
   <p>Роль AppRole воркера:</p>
-  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/team_opera \
-  token_policies=team_opera token_ttl=15m token_max_ttl=1h \
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault write auth/approle/role/mdm \
+  token_policies=mdm token_ttl=15m token_max_ttl=1h \
   token_bound_cidrs=&lt;IP воркера&gt;/32 secret_id_bound_cidrs=&lt;IP воркера&gt;/32</code></pre>
   <h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита учётных данных AppRole</h3>
   <ul>
@@ -259,7 +266,7 @@ path "database/creds/team_opera_pg" {
         работают.</p>
     </li>
     <li>
-      <p>Токен воркера живёт 15 минут, максимум 1 час.</p>
+      <p>Токен воркера живёт не дольше 15 минут (максимум 1 час) и отзывается сразу после чтения секрета.</p>
     </li>
     <li>
       <p>В промышленной среде у <code>secret_id</code> должен быть срок жизни и ротация, а доставлять его лучше через
@@ -267,15 +274,19 @@ path "database/creds/team_opera_pg" {
     </li>
   </ul>
   <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3>
-  <p>DAG кладётся в папку своей команды (<code>dags/team_opera/</code>). Код не меняется:
-    <code>BaseHook.get_connection(...)</code>, <code>PostgresHook(postgres_conn_id=...)</code> и
-    <code>Variable.get(...)</code> работают как раньше.</p>
-  <pre height="400px" language="python" width="100%"><code class="language-python">from airflow.providers.postgres.hooks.postgres import PostgresHook
+  <p>DAG кладётся в папку своей команды (<code>dags/mdm/</code>). Вместо <code>conn_id</code> DAG указывает сервер,
+    базу и учётку:</p>
+  <pre height="400px" language="python" width="100%"><code class="language-python">from vault_db import postgres_hook
 
-row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_user")
-# current_user: v-approle-team_ope-..., временная учётка на 5 минут</code></pre>
-  <p>Пользователи команд в UI Airflow получают роли <code>team_opera</code> или <code>team_mdm</code>: видят только DAG-и
-    своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной
+hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="mdm_reader")
+row = hook.get_first("SELECT value FROM mdm.mdm_data LIMIT 1")</code></pre>
+  <p>Соединение в Airflow создавать не нужно. Новый доступ к базе — это новый секрет в Vault:</p>
+  <pre height="400px" language="plaintext" width="100%"><code class="language-plaintext">vault kv put airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt; password='...'</code></pre>
+  <p>Существующие соединения переносятся из метабазы Airflow в Vault скриптом <code>migrate_connections.py</code>:
+    он кладёт соединение в <code>airflow/mdm/&lt;host&gt;/&lt;schema&gt;/&lt;login&gt;</code> и печатает вызов
+    <code>postgres_hook(...)</code>, который нужно подставить в DAG вместо <code>conn_id</code>.</p>
+  <p>Пользователи команд в UI Airflow получают роль своей команды (<code>mdm</code>): видят только DAG-и своей
+    команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной
     команды.</p>
   <h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3>
   <table style="min-width: 50px;">
@@ -297,7 +308,7 @@ row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_u
           <p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>Соединения хранятся в Vault (KV v2), в таблице <code>connection</code> паролей нет</p>
+          <p>Пароли хранятся только в Vault (KV v2). В Airflow нет ни соединений с паролями, ни настроек Vault</p>
         </td>
       </tr>
       <tr>
@@ -305,7 +316,8 @@ row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_u
           <p>Любой автор DAG-а читает пароли других команд</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>У каждой команды свой воркер, своя AppRole и своя политика. Чужой секрет — <code>403 Forbidden</code></p>
+          <p>У каждой команды своя папка в Vault, свой воркер, своя AppRole и своя политика. Чужой секрет —
+            <code>403 Forbidden</code></p>
         </td>
       </tr>
       <tr>
@@ -313,7 +325,8 @@ row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_u
           <p><code>print(conn.password)</code> выводит пароль</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>В логе <code>***</code>. Пароль, выведенный в обход маскирования, через 5–15 минут перестаёт работать</p>
+          <p>В логе <code>***</code>. Обойти маскирование по-прежнему можно, поэтому доступ есть только к секретам
+            своей команды, а каждое чтение записывается в аудит</p>
         </td>
       </tr>
       <tr>
@@ -321,7 +334,8 @@ row = PostgresHook(postgres_conn_id="pg_team_opera").get_first("SELECT current_u
           <p>Пароли статические и живут долго</p>
         </td>
         <td colspan="1" rowspan="1">
-          <p>Учётки БД создаются на время задачи. Статические секреты регулярно меняются</p>
+          <p>Пароли пока статические: их нужно регулярно менять в базе и в Vault. Следующий шаг — Database Secrets
+            Engine (Vault сам меняет пароль или выдаёт временную учётку)</p>
         </td>
       </tr>
       <tr>
