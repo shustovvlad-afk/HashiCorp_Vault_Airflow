@@ -14,6 +14,32 @@ hook.get_first("SELECT ...")
 Airflow о Vault не знает: secrets backend не настроен, в конфиге, метабазе и UI
 Airflow нет ни паролей, ни настроек Vault. Vault нужен только воркеру команды.
 
+### AS IS и TO BE
+
+В `dags/mdm/` лежат два DAG-а, которые читают таблицу в PostgreSQL. Разница — где пароль:
+
+```python
+# AS IS — dags/mdm/as_is.py, DAG mdm_as_is
+# Соединение pg_bi_mdm с паролем лежит в метабазе Airflow (Admin → Connections).
+hook = PostgresHook(postgres_conn_id="pg_bi_mdm")
+
+# TO BE — dags/mdm/to_be.py, DAG mdm_to_be
+# Соединения в Airflow нет: пароль выдаёт Vault воркеру команды mdm.
+hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="mdm_reader")
+```
+
+| | AS IS: `mdm_as_is` | TO BE: `mdm_to_be` |
+|---|---|---|
+| Что знает DAG | `conn_id` `pg_bi_mdm` | сервер, база, учётка |
+| Где пароль | таблица `connection` метабазы Airflow | `airflow/mdm/<сервер>/<база>/<учётка>` в Vault |
+| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только код задачи на воркере mdm (политика Vault) и администратор секретов `mdm_admin` |
+| Аудит чтения | нет | аудит-лог Vault |
+| База в песочнице | `vault_test` под `vault_test_user` (`setup_vault_test_db.sh`) | `bi_teams`, таблица `mdm.mdm_data` под `mdm_reader` (`setup_team_tables.sh`) |
+
+В prod соединение `pg_bi_mdm` — это `CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`.
+После переноса в Vault DAG вызывает
+`postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")`.
+
 ## Что это решает
 
 | Угроза | Что сделано в песочнице |
@@ -94,7 +120,8 @@ Secrets / airflow /                    ← хранилище KV v2
 | `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`, пароль из Vault) и AS IS `mdm_as_is` (`as_is.py`, соединение `pg_bi_mdm` в метабазе) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по новой структуре |
-| `scripts/setup_team_tables.sh` | База `bi_teams`, таблица `mdm.mdm_data`, учётка `mdm_reader` |
+| `scripts/setup_team_tables.sh` | База `bi_teams`, таблица `mdm.mdm_data`, учётка `mdm_reader` (для TO BE) |
+| `scripts/setup_vault_test_db.sh` | База `vault_test`, таблица `test`, учётка `vault_test_user` (для AS IS) |
 
 ## Быстрый старт
 
@@ -195,7 +222,9 @@ Airflow: http://localhost:8080. Vault: http://localhost:8200.
 | Airflow `mdm` | `AIRFLOW_TEAM_PASSWORD` | только DAG-и `dags/mdm/` |
 | Vault `mdm_admin` (метод Username) | `VAULT_TEAM_ADMIN_PASSWORD` | только `airflow/mdm/` |
 
-DAG-и появляются в списке примерно через минуту после запуска:
+DAG-и появляются в списке примерно через минуту после запуска.
+
+#### TO BE: `mdm_to_be`
 
 ```bash
 docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_to_be
@@ -217,6 +246,47 @@ check_isolation:
 
 `***` вместо `airflow` в путях — побочный эффект песочницы: пароль метабазы
 тоже `airflow`, и Airflow маскирует его в логах.
+
+#### AS IS: `mdm_as_is`
+
+Пример показывает, как было до Vault, поэтому соединение заводится **в метабазе
+Airflow** вручную, его нет в `init`-скриптах:
+
+```bash
+# 1) База vault_test, таблица test, учётка vault_test_user (пароль VAULT_TEST_PG_PASSWORD из .env)
+./scripts/setup_vault_test_db.sh
+
+# 2) Соединение pg_bi_mdm в метабазе Airflow (то же можно сделать в UI: Admin → Connections)
+set -a; . ./.env; set +a
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections add pg_bi_mdm \
+  --conn-type postgres --conn-host "$PG_HOST" --conn-port "${PG_PORT:-5432}" \
+  --conn-schema vault_test --conn-login "$VAULT_TEST_PG_USER" --conn-password "$VAULT_TEST_PG_PASSWORD"
+
+# 3) Запуск
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_as_is
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_as_is
+```
+
+Что будет в логах `mdm_as_is`:
+
+```
+read_via_conn_id:
+  Соединение pg_bi_mdm из метабазы Airflow: postgres://vault_test_user@host.docker.internal:5432/vault_test
+  password: ***
+  Значение из vault_test.test: Hello from vault_test! Это строка из PostgreSQL.
+```
+
+В логе тоже `***`, но пароль лежит в метабазе: его видно через
+`airflow connections get pg_bi_mdm`, а код DAG-а любой команды может обойти
+маскирование (`" ".join(conn.password)`, `[::-1]`, base64). В песочнице пустой
+`AIRFLOW_FERNET_KEY`, поэтому пароль хранится даже без шифрования
+(`is_encrypted = false`). Чтение соединения нигде не фиксируется.
+
+После демонстрации удалите соединение, иначе `check_sandbox.sh` падает на первом пункте:
+
+```bash
+docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections delete pg_bi_mdm
+```
 
 ### 4. Проверка критериев готовности
 
@@ -243,7 +313,7 @@ check_isolation:
   [OK]   записей о чтении секретов mdm: 10
 ```
 
-Пункт 1 падает, пока в метабазе есть соединение `pg_bi_mdm` из примера AS IS (см. AGENTS.md).
+Пункт 1 падает, пока в метабазе есть соединение `pg_bi_mdm` из примера AS IS (см. «AS IS: `mdm_as_is`» выше).
 
 Аудит-лог Vault:
 
