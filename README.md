@@ -55,7 +55,7 @@ Secrets / airflow /                    ← хранилище KV v2
 
 | Секрет | Что это | Откуда значения |
 |---|---|---|
-| `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` | Рабочая учётка: её читает демо-DAG `mdm_pg_own_table` | `PG_HOST`, `PG_PORT`, `MDM_PG_USER`, `MDM_PG_PASSWORD` |
+| `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` | Рабочая учётка: её читает DAG TO BE `mdm_to_be` | `PG_HOST`, `PG_PORT`, `MDM_PG_USER`, `MDM_PG_PASSWORD` |
 | `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner` | Пример структуры на реальных именах. Пароль придуманный, подключиться с ним нельзя | `DATAMART_PG_HOST`, `DATAMART_PG_PORT`, `DATAMART_PG_DB`, `DATAMART_PG_USER`, `DATAMART_PG_PASSWORD` |
 
 Если пароль в `.env` пустой, `vault-init` этот секрет не создаёт.
