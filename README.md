@@ -187,7 +187,7 @@ Docker Desktop не нужен, его можно не включать.
 | `airflow` | `airflow-db` (метабаза) | 256 МБ | ~55 МБ |
 | `airflow` | `airflow-scheduler` | 768 МБ | ~400 МБ |
 | `airflow` | `airflow-dag-processor` | 640 МБ | ~260 МБ |
-| `airflow` | `airflow-webserver` (1 процесс gunicorn) | 1 ГБ | ~850 МБ |
+| `airflow` | `airflow-webserver` (1 процесс gunicorn) | 1,25 ГБ | ~850 МБ |
 | `airflow` | под задачи (не больше 2 одновременно) | 512 МБ | ~300 МБ |
 | — | узел k3s (control plane) | — | ~400 МБ |
 

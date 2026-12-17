@@ -77,7 +77,7 @@ webserver:
         nodePort: 30080       # http://localhost:8080 (проброшен k3d)
   resources:
     requests: {cpu: 100m, memory: 512Mi}
-    limits: {cpu: "1", memory: 1Gi}
+    limits: {cpu: "1", memory: 1280Mi}   # 1Gi не хватало: gunicorn убивался по памяти (exit 137)
 
 # Поды задач (шаблон пода KubernetesExecutor).
 workers:
