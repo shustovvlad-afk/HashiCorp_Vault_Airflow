@@ -229,6 +229,66 @@ GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/..
    учётные данные БД создаются в Vault на время задачи с коротким сроком жизни и
    автоматически отзываются.
 
+## Открытая задача: разграничение команд при KubernetesExecutor
+
+**Контекст.** В prod Airflow 2.10.3 работает на **KubernetesExecutor**: каждая задача
+выполняется в своём поде, его создаёт scheduler; очередь у всех задач `default`
+(проверено 17.12.2026 через REST API prod на DAG-е `etl_occ_sandbox`). Решение из
+[doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) и песочницы рассчитано на
+CeleryExecutor: граница между командами — отдельный воркер команды со своим
+ServiceAccount и своей очередью.
+
+**Проблема.** При KubernetesExecutor DAG сам задаёт параметры своего пода:
+
+```python
+executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
+    service_account_name="airflow-worker-mdm"))}
+```
+
+Так DAG команды `ai_office` получает под с ServiceAccount команды `mdm`, входит в Vault
+как `team-mdm` и читает секреты `mdm`. RBAC Kubernetes («поды создаёт только
+платформенная команда») не помогает: под создаёт scheduler от своего имени.
+
+**Что сделать**
+
+1. В [config/airflow_local_settings.py](config/airflow_local_settings.py):
+   - `task_policy`: для DAG-а из `dags/<команда>/` заменять `executor_config` целиком
+     (`pod_override` из кода DAG-а отбрасывается) и задавать ServiceAccount
+     `airflow-worker-<команда>`; для DAG-а вне папок команд — ServiceAccount без
+     сущности в Vault (секретов не получает);
+   - `pod_mutation_hook`: последняя проверка в scheduler после применения
+     `pod_override`: ServiceAccount пода должен соответствовать команде DAG-а, иначе
+     исключение (под не создаётся).
+2. Тест без Kubernetes (`tests/` или шаг `scripts/check_sandbox.sh`): собрать под так же,
+   как KubernetesExecutor (`PodGenerator.construct_pod` с `pod_override` из
+   `executor_config`), применить политику и хук. Проверить, что DAG `ai_office` с
+   `pod_override` на `airflow-worker-mdm` получает свой ServiceAccount или падает, а
+   обычный DAG команды получает `airflow-worker-<команда>`.
+3. Дописать в [doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) (вопрос 1, раздел
+   «Что остаётся на организационной стороне») и [doc/prod_install.md](doc/prod_install.md):
+   - риск `pod_override` и как он закрыт;
+   - выбор для prod: остаться на KubernetesExecutor (политика и хук выше) или перейти на
+     CeleryExecutor / CeleryKubernetesExecutor с воркерами команд;
+   - ServiceAccount-ам команд не давать прав создавать поды (иначе обход через
+     `KubernetesPodOperator` или клиент Kubernetes из кода задачи).
+4. По желанию, отдельно от 1–3: стенд на k3d (или Kubernetes из OrbStack), чтобы
+   показать вход в Vault по настоящему токену ServiceAccount (Kubernetes auth).
+
+**Ограничения стенда (Mac M1, 8 ГБ, рядом свой MS SQL).** Стенд на Kubernetes занимает
+около 3,5–4 ГБ: узел k3s 0,5–0,8 ГБ, Vault, метабаза, webserver, scheduler и
+0,3–0,4 ГБ на каждый под задачи. Поэтому:
+
+- Celery-стек на это время остановить, два Airflow одновременно не держать;
+- k3d или OrbStack, а не Kubernetes из Docker Desktop;
+- `AIRFLOW__CORE__PARALLELISM=2`, у webserver один gunicorn-воркер;
+- лимиты ресурсов у каждого пода (как `deploy.resources.limits` в compose).
+
+**Критерии готовности**
+
+- Тест из п. 2 проходит, в том числе в `scripts/check_sandbox.sh`.
+- `pod_override` с чужим ServiceAccount не даёт DAG-у секретов другой команды.
+- Материалы встречи и инструкция для DevOps описывают риск, выбор executor-а и меры.
+
 ## Кейс: доступ DAG-а к базе по серверу, базе и учётке (`mdm_reader`)
 
 Самый частый сценарий: у команды есть пользователь БД с постоянным паролем.
