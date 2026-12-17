@@ -277,7 +277,7 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
    и `with_mutation_hook=True`). Запускается из `scripts/check_sandbox.sh` (пункт 5).
    DAG `ai_office_to_be` проверяет то же вживую (`steal_via_pod_override`,
    `steal_via_pod_override_mapped`).
-5. [doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) и
+5. [doc/meeting_2026-12-15.md](doc/meeting_2026-12-15.md) и
    [doc/prod_install.md](doc/prod_install.md) описывают риск, меры и работы DevOps
    для KubernetesExecutor.
 
