@@ -150,8 +150,11 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 - Права создавать поды — только у scheduler (и у `airflow-worker` чарта, который
   поды задач не получают). DAG processor, webserver и ServiceAccount-ы команд —
   без прав в Kubernetes. Vault не публиковать на порт компьютера (NodePort,
-  `-p` k3d): под обойдёт NetworkPolicy через `host.docker.internal`. UI Vault —
-  `kubectl port-forward`.
+  `-p` k3d): под обойдёт NetworkPolicy через `host.docker.internal`. Тот же обход
+  открывает `kubectl port-forward`, даже на `127.0.0.1` (Docker Desktop пропускает
+  `host.docker.internal` к портам компьютера), а с `--address <IP>` Vault ещё и виден в
+  локальной сети. Проброс для UI Vault — только на время работы с UI; команды Vault —
+  через `kubectl -n vault exec`; `check_sandbox.sh` запускать без проброса.
 - Ресурсы минимальные (Mac M1, 8 ГБ, рядом работает свой MS SQL): узел k3d с
   лимитом 4 ГБ, у каждого пода `resources.limits`; новые поды — тоже с лимитами.
   Тестовых БД в кластере нет: используется свой PostgreSQL на хосте
@@ -271,7 +274,9 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
    scheduler (и у `airflow-worker` чарта, которого поды задач не получают).
 3. NetworkPolicy в namespace `vault`: к Vault — только поды с `vault-client=true`.
    Vault не публикуется на порт компьютера: проверено, что под через
-   `host.docker.internal:8200` иначе обходит NetworkPolicy.
+   `host.docker.internal:8200` иначе обходит NetworkPolicy. То же при работающем
+   `kubectl port-forward` (и на `127.0.0.1`, и на IP компьютера) — проверено 17.12.2026,
+   поэтому проброс держат только на время работы с UI.
 4. Тест [scripts/test_pod_policy.py](scripts/test_pod_policy.py): политика — в DAG
    processor (DagBag), хук — в scheduler (`PodGenerator.construct_pod` с шаблоном пода
    и `with_mutation_hook=True`). Запускается из `scripts/check_sandbox.sh` (пункт 5).

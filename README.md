@@ -57,7 +57,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 | DAG просит под с ServiceAccount чужой команды (`executor_config={"pod_override": ...}`) | `task_policy` заменяет `executor_config` целиком (в том числе у `.expand()`), `pod_mutation_hook` в scheduler отклоняет под, если ServiceAccount не совпадает с командой DAG-а |
 | Код DAG-файла при разборе сам создаёт под через клиент Kubernetes | DAG-и разбирает отдельный DAG processor, у его ServiceAccount нет прав на поды. Права на поды — только у scheduler |
 | Под задачи создаёт другой под (KubernetesPodOperator) с чужим ServiceAccount | У ServiceAccount команд нет прав в Kubernetes; `pod_mutation_hook` запрещает ServiceAccount команд подам не от KubernetesExecutor |
-| Scheduler или webserver ходит в Vault | NetworkPolicy: к Vault пускаются только поды с меткой `vault-client=true` (её ставит политика кластера). Vault не опубликован на порт компьютера |
+| Scheduler или webserver ходит в Vault | NetworkPolicy: к Vault пускаются только поды с меткой `vault-client=true` (её ставит политика кластера). Vault не опубликован на порт компьютера; `kubectl port-forward` открывает обход, поэтому его держат только на время работы с UI (раздел «Демо-DAG-и») |
 | Непонятно, кто и когда читал секрет | В Vault включён аудит: каждое чтение пишется в журнал |
 | Все сидят в Airflow админами | Пользователь команды получает роль команды: только свои DAG-и, без доступа к Connections и Variables |
 
@@ -246,10 +246,20 @@ Docker Desktop не нужен, его можно не включать.
 
 ### 3. Демо-DAG-и
 
-Airflow: http://localhost:8080. Vault UI: сначала
-`kubectl -n vault port-forward svc/vault 8200:8200`, затем http://localhost:8200.
-Vault не опубликован на порт компьютера: иначе под мог бы прийти к нему через
-`host.docker.internal` в обход NetworkPolicy.
+Airflow: http://localhost:8080. Порт открыт на всех адресах компьютера
+(`0.0.0.0:8080`), поэтому Airflow виден и в локальной сети: если это нежелательно,
+смените пароли из `.env.example`.
+
+Vault UI: `kubectl -n vault port-forward svc/vault 8200:8200`, затем
+http://localhost:8200. **Держите проброс открытым только на время работы с UI.** Пока он
+работает, любой под кластера доходит до Vault через `host.docker.internal:8200` в обход
+NetworkPolicy: Docker Desktop пропускает `host.docker.internal` к портам компьютера, в
+том числе на `127.0.0.1` (проверено). С `--address <IP компьютера>` Vault, кроме того,
+виден в локальной сети. Секретов это не раскрывает (без сущности команды Vault ничего не
+отдаёт), но снимает сетевую границу, и `check_sandbox.sh` с работающим пробросом
+проверяет её неверно. Для команд Vault проброс не нужен:
+`kubectl -n vault exec -it deploy/vault -- sh`. По той же причине Vault не опубликован на
+порт компьютера постоянно (NodePort, `-p` у k3d).
 
 | Логин | Пароль | Что видит |
 |---|---|---|
@@ -432,7 +442,7 @@ kubectl -n vault exec deploy/vault -- tail -f /vault/logs/audit.log
 
 ### Добавить доступ к базе
 
-1. Администратор секретов команды входит в Vault (UI через port-forward, метод
+1. Администратор секретов команды входит в Vault (UI через port-forward на время работы, см. «Демо-DAG-и», метод
    **Username**, `mdm_admin`) и создаёт секрет `airflow/mdm/<сервер>/<база>/<учётка>` с
    полем `password` (и `port`, если не 5432). В UI: Secrets → airflow → mdm → Create
    secret, путь `<сервер>/<база>/<учётка>`. Из консоли, на примере `svc_ddaa_owner`
