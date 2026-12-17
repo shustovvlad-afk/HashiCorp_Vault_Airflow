@@ -153,7 +153,7 @@ Secrets / airflow /                    ← хранилище KV v2
 
 | Путь | Назначение |
 |---|---|
-| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Поднять, остановить, удалить песочницу (кластер k3d, образ, Vault, Airflow) |
+| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Поднять, остановить, удалить песочницу (кластер k3d, образ, Vault, Airflow). API кластера — порт 6550 (`K3D_API_PORT`) |
 | `k8s/vault/` | Vault (dev), его ServiceAccount для TokenReview, NetworkPolicy, Job `vault-init` |
 | `k8s/airflow/base.yaml` | Namespace `airflow`, ServiceAccount-ы команд, тома DAG-ов и логов, метабаза |
 | `k8s/airflow/values.yaml` | Values Helm-чарта Airflow 1.16.0: KubernetesExecutor, отдельный DAG processor, лимиты |

@@ -13,6 +13,11 @@ CLUSTER=vault-airflow
 CHART_VERSION=1.16.0
 IMAGE=vault-airflow-sandbox:2.10.5
 K="kubectl --context k3d-$CLUSTER"
+# Постоянный порт API кластера (иначе k3d выбирает случайный при создании). Слушает все
+# адреса компьютера, вход только по клиентскому сертификату из kubeconfig. С другого
+# компьютера: server https://<IP>:6550 и tls-server-name: localhost в kubeconfig.
+# Применяется только при создании кластера (k8s_down.sh delete, затем k8s_up.sh).
+API_PORT=${K3D_API_PORT:-6550}
 
 log() { echo "==> $*"; }
 set -a; . ./.env; set +a
@@ -41,6 +46,7 @@ setup_cluster() {
     mkdir -p logs
     # Один узел с лимитом памяти 4 ГБ: все поды песочницы живут в нём.
     k3d cluster create "$CLUSTER" --servers 1 --agents 0 --no-lb --servers-memory 4g \
+      --api-port "0.0.0.0:$API_PORT" \
       --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=metrics-server@server:0" \
       --k3s-arg "--disable=servicelb@server:0" \
       -p "8080:30080@server:0:direct" \

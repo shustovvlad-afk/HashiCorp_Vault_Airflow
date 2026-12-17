@@ -112,7 +112,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 
 | Путь | Назначение |
 |---|---|
-| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Кластер k3d `vault-airflow` (1 узел, `--servers-memory 4g`), сборка и импорт образа, Vault, Airflow (Helm-чарт 1.16.0); остановка и удаление |
+| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Кластер k3d `vault-airflow` (1 узел, `--servers-memory 4g`, API кластера на порту 6550), сборка и импорт образа, Vault, Airflow (Helm-чарт 1.16.0); остановка и удаление |
 | `k8s/vault/` | Vault (dev, namespace `vault`, только `ClusterIP`), ServiceAccount `vault` с `system:auth-delegator`, NetworkPolicy (к Vault — только поды с `vault-client=true`), Job `vault-init` |
 | `k8s/airflow/base.yaml`, `k8s/airflow/values.yaml` | Namespace `airflow`, ServiceAccount-ы команд, тома `./dags` и `./logs` (hostPath узла), метабаза; values чарта: KubernetesExecutor, отдельный DAG processor, лимиты ресурсов |
 | `vault/init.sh`, `vault/policies/` | Настройка Vault: аудит, KV v2 `airflow/`, Kubernetes auth и роль `airflow-worker`, сущности `team-<команда>`, userpass `<команда>_admin`, политики `airflow-team`/`airflow-team-admin` (шаблон по `metadata.team`), секреты команд |
