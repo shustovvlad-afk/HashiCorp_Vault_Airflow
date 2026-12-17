@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 27) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 28) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
@@ -105,7 +105,7 @@ leak_password()</code></pre><p>Маскирование в логах Airflow (<
   <ul><li><p>Один секрет — одна учётка в одной базе на одном сервере. Хост, база и логин задаются путём, в самом секрете их нет.</p></li><li><p>Если та же учётка нужна в другой базе или на другом сервере, заводится отдельный секрет.</p></li><li><p>Каждая команда читает и изменяет только свою папку: <code>airflow/mdm/</code>. Новая команда получает свою папку <code>airflow/&lt;команда&gt;/</code>, политику и воркер.</p></li></ul><p>Пример: сервер PostgreSQL <code>CLSBINDB02</code>, база <code>bi_datamart_prod_01</code>, учётка <code>svc_ddaa_owner</code>. Путь секрета: <code>airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner</code>, в нём поля <code>password</code>, <code>port</code> (5432) и <code>conn_type</code> (postgres).</p>
   <p>DAG получает доступ к этой базе так: <code>postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")</code>.</p>
   <p><img alt="Секрет airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner в UI Vault" height="281px" src="images/vault_secret_mdm.png" width="660px"/></p>
-  <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3><p><img alt="Схема: Airflow и Vault, воркер mdm" height="693px" src="images/airflow_vault_architecture.png" width="900px"/></p>
+  <h3 id="86b13cea-c0ea-48db-8086-d46a5716691f">Схема</h3><p><img alt="Схема To be: KubernetesExecutor, поды команд mdm и ai_office, Vault" height="666px" src="images/airflow_vault_architecture.png" width="900px"/></p>
   <h3 id="3ffabd36-385b-49d5-8795-391c510d45d0">Кто и как входит в Vault</h3>
   <table style="min-width: 100px;"><colgroup><col style="min-width: 25px;"/><col style="min-width: 25px;"/><col style="min-width: 25px;"/><col style="min-width: 25px;"/></colgroup><tbody><tr><th colspan="1" rowspan="1"><p>Кто</p></th><th colspan="1" rowspan="1"><p>Метод входа</p></th><th colspan="1" rowspan="1"><p>Политика Vault</p></th><th colspan="1" rowspan="1"><p>Что разрешено</p></th></tr><tr><td colspan="1" rowspan="1"><p>Воркер команды mdm</p></td><td colspan="1" rowspan="1"><p>AppRole <code>mdm</code>, привязка к IP воркера</p></td><td colspan="1" rowspan="1"><p><code>mdm</code></p></td><td colspan="1" rowspan="1"><p>читать <code>airflow/mdm/*</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Администратор секретов команды</p></td><td colspan="1" rowspan="1"><p>логин и пароль (<code>mdm_admin</code>), в промышленной среде — LDAP или OIDC</p></td><td colspan="1" rowspan="1"><p><code>mdm-admin</code></p></td><td colspan="1" rowspan="1"><p>создавать, менять и удалять секреты только в <code>airflow/mdm/</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Webserver и scheduler Airflow</p></td><td colspan="1" rowspan="1"><p>не входят в Vault</p></td><td colspan="1" rowspan="1"><p>—</p></td><td colspan="1" rowspan="1"><p>—</p></td></tr></tbody></table><p>Root-токен и статические токены Vault Airflow не получает.</p>
   <h3 id="ddc777c9-9027-460d-86c3-fa3df24232d0">Как задача получает пароль</h3>

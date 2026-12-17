@@ -1,76 +1,97 @@
 <mxfile host="app.diagrams.net">
-  <diagram id="airflow-vault-to-be" name="To be: авторизация через Vault">
-    <mxGraphModel dx="1200" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1040" pageHeight="810" math="0" shadow="0">
+  <diagram id="airflow-vault-to-be" name="To be: KubernetesExecutor и Vault">
+    <mxGraphModel dx="1200" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="740" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
         <mxCell id="vault" value="&lt;b&gt;HashiCorp Vault&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=14;verticalAlign=top;align=center;" vertex="1" parent="1">
-          <mxGeometry x="220" y="20" width="520" height="300" as="geometry" />
+          <mxGeometry x="220" y="20" width="520" height="330" as="geometry" />
         </mxCell>
-        <mxCell id="kv" value="&lt;b&gt;KV v2 airflow/&lt;/b&gt;&lt;br&gt;mdm/&amp;lt;сервер&amp;gt;/&amp;lt;база&amp;gt;/&amp;lt;учётка&amp;gt;&lt;br&gt;поля: password, port, conn_type" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="55" width="480" height="85" as="geometry" />
+        <mxCell id="kv" value="&lt;b&gt;KV v2 airflow/&lt;/b&gt;&lt;br&gt;&amp;lt;команда&amp;gt;/&amp;lt;сервер&amp;gt;/&amp;lt;база&amp;gt;/&amp;lt;учётка&amp;gt;&lt;br&gt;поля: password, port, conn_type" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="240" y="55" width="480" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="policy" value="политика &lt;b&gt;mdm&lt;/b&gt;: только чтение airflow/mdm/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="150" width="480" height="35" as="geometry" />
+        <mxCell id="policy" value="политика &lt;b&gt;airflow-team&lt;/b&gt; (одна на все команды):&lt;br&gt;чтение airflow/{{identity.entity.metadata.team}}/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="240" y="135" width="480" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="entities" value="&lt;b&gt;Сущности команд&lt;/b&gt;: team-mdm (team=mdm) ← SA airflow-worker-mdm;&lt;br&gt;team-ai_office (team=ai_office) ← SA airflow-worker-ai-office" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="240" y="190" width="480" height="45" as="geometry" />
         </mxCell>
         <mxCell id="audit" value="Audit device: audit.log" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="195" width="480" height="35" as="geometry" />
+          <mxGeometry x="240" y="245" width="480" height="30" as="geometry" />
         </mxCell>
-        <mxCell id="approle" value="&lt;b&gt;AppRole mdm&lt;/b&gt;&lt;br&gt;токен 15 мин (макс. 1 ч), привязка к IP воркера" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="240" width="480" height="60" as="geometry" />
+        <mxCell id="auth" value="&lt;b&gt;Kubernetes auth, роль airflow-worker&lt;/b&gt; (одна на все команды)&lt;br&gt;namespace airflow, токен 15 мин (макс. 1 ч)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="240" y="285" width="480" height="50" as="geometry" />
         </mxCell>
-        <mxCell id="admin" value="&lt;b&gt;Администратор секретов mdm&lt;/b&gt;&lt;br&gt;политика mdm-admin:&lt;br&gt;заводит и меняет airflow/mdm/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="780" y="55" width="200" height="85" as="geometry" />
+        <mxCell id="admin" value="&lt;b&gt;Администраторы секретов&lt;br&gt;команд&lt;/b&gt;&lt;br&gt;политика airflow-team-admin:&lt;br&gt;заводят и меняют секреты&lt;br&gt;только своей команды" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="780" y="45" width="200" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="deny" value="Запрос воркера mdm&lt;br&gt;к чужой папке airflow/&amp;lt;команда&amp;gt;/&lt;br&gt;→ &lt;b&gt;403 Forbidden&lt;/b&gt;" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontColor=#b85450;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="780" y="170" width="200" height="70" as="geometry" />
+        <mxCell id="deny" value="Под ai_office запрашивает&lt;br&gt;airflow/mdm/* → &lt;b&gt;403 Forbidden&lt;/b&gt;&lt;br&gt;&lt;br&gt;pod_override с SA другой&lt;br&gt;команды → отбрасывается" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontColor=#b85450;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="780" y="160" width="200" height="95" as="geometry" />
         </mxCell>
-        <mxCell id="worker" value="&lt;b&gt;worker-mdm&lt;/b&gt;&lt;br&gt;слушает очередь mdm, VAULT_KV_PREFIX=mdm&lt;br&gt;DAG: postgres_hook(server, database, login)&lt;br&gt;role_id / secret_id в файлах 0400" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="400" width="480" height="100" as="geometry" />
+        <mxCell id="note_sa" value="На подах нет секретов&lt;br&gt;для входа в Vault:&lt;br&gt;токен ServiceAccount&lt;br&gt;выдаёт и обновляет&lt;br&gt;Kubernetes" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="20" y="250" width="180" height="85" as="geometry" />
         </mxCell>
-        <mxCell id="pg" value="PostgreSQL &amp;lt;сервер&amp;gt;&lt;br&gt;база &amp;lt;база&amp;gt;" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=12;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="800" y="405" width="170" height="90" as="geometry" />
+        <mxCell id="pod_mdm" value="&lt;b&gt;Под задачи mdm&lt;/b&gt;&lt;br&gt;DAG из dags/mdm/&lt;br&gt;SA airflow-worker-mdm&lt;br&gt;VAULT_KV_PREFIX=mdm&lt;br&gt;postgres_hook(server, database, login)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="220" y="430" width="250" height="110" as="geometry" />
         </mxCell>
-        <mxCell id="redis" value="&lt;b&gt;Redis (Celery)&lt;/b&gt;&lt;br&gt;очередь mdm" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="330" y="570" width="300" height="50" as="geometry" />
+        <mxCell id="pod_ai" value="&lt;b&gt;Под задачи ai_office&lt;/b&gt;&lt;br&gt;DAG из dags/ai_office/&lt;br&gt;SA airflow-worker-ai-office&lt;br&gt;VAULT_KV_PREFIX=ai_office&lt;br&gt;postgres_hook(server, database, login)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="490" y="430" width="250" height="110" as="geometry" />
         </mxCell>
-        <mxCell id="scheduler" value="&lt;b&gt;scheduler&lt;/b&gt;&lt;br&gt;DAG из dags/mdm/ → очередь mdm&lt;br&gt;&lt;i&gt;(cluster policy, airflow_local_settings.py)&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="240" y="670" width="480" height="80" as="geometry" />
+        <mxCell id="pg_mdm" value="PostgreSQL&lt;br&gt;учётка mdm" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=12;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="20" y="440" width="130" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="webserver" value="&lt;b&gt;webserver&lt;/b&gt;&lt;br&gt;роль mdm: только свои DAG-и,&lt;br&gt;без Connections и Variables" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="780" y="670" width="200" height="80" as="geometry" />
+        <mxCell id="pg_ai" value="PostgreSQL&lt;br&gt;учётка ai_office" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=12;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="810" y="440" width="170" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="scheduler" value="&lt;b&gt;scheduler&lt;/b&gt; (KubernetesExecutor)&lt;br&gt;task_policy: dags/&amp;lt;команда&amp;gt;/ → SA airflow-worker-&amp;lt;команда&amp;gt;,&lt;br&gt;pod_override из DAG-а отбрасывается;&lt;br&gt;pod_mutation_hook: проверка SA перед созданием пода&lt;br&gt;&lt;i&gt;(cluster policy, airflow_local_settings.py)&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="220" y="620" width="520" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="webserver" value="&lt;b&gt;webserver&lt;/b&gt;&lt;br&gt;роли команд: только свои DAG-и,&lt;br&gt;без Connections и Variables" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="780" y="630" width="200" height="80" as="geometry" />
         </mxCell>
         <mxCell id="note_af" value="Webserver и scheduler&lt;br&gt;не входят в Vault.&lt;br&gt;Паролей и соединений&lt;br&gt;в Airflow нет" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="20" y="670" width="190" height="80" as="geometry" />
+          <mxGeometry x="20" y="630" width="180" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="e_worker_vault" value="вход по AppRole mdm, чтение&lt;br&gt;airflow/mdm/&amp;lt;сервер&amp;gt;/&amp;lt;база&amp;gt;/&amp;lt;учётка&amp;gt;" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_mdm_vault" value="вход по токену SA,&lt;br&gt;чтение airflow/mdm/..." style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="480" y="400" as="sourcePoint" />
-            <mxPoint x="480" y="300" as="targetPoint" />
+            <mxPoint x="345" y="430" as="sourcePoint" />
+            <mxPoint x="345" y="350" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e_worker_pg" value="SQL под&lt;br&gt;&amp;lt;учётка&amp;gt;" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_ai_vault" value="вход по токену SA,&lt;br&gt;чтение airflow/ai_office/..." style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="720" y="450" as="sourcePoint" />
-            <mxPoint x="800" y="450" as="targetPoint" />
+            <mxPoint x="615" y="430" as="sourcePoint" />
+            <mxPoint x="615" y="350" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mdm_pg" value="SQL" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="220" y="485" as="sourcePoint" />
+            <mxPoint x="150" y="485" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ai_pg" value="SQL" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="740" y="485" as="sourcePoint" />
+            <mxPoint x="810" y="485" as="targetPoint" />
           </mxGeometry>
         </mxCell>
         <mxCell id="e_admin_kv" value="" style="endArrow=block;endFill=1;html=1;strokeColor=#9673a6;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="780" y="97" as="sourcePoint" />
-            <mxPoint x="720" y="97" as="targetPoint" />
+            <mxPoint x="780" y="90" as="sourcePoint" />
+            <mxPoint x="720" y="90" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e_redis_worker" value="очередь mdm" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_sched_mdm" value="под на задачу" style="endArrow=block;endFill=1;html=1;strokeColor=#9673a6;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="480" y="570" as="sourcePoint" />
-            <mxPoint x="480" y="500" as="targetPoint" />
+            <mxPoint x="345" y="620" as="sourcePoint" />
+            <mxPoint x="345" y="540" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e_sched_redis" value="" style="endArrow=block;endFill=1;html=1;strokeColor=#9673a6;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_sched_ai" value="под на задачу" style="endArrow=block;endFill=1;html=1;strokeColor=#9673a6;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="480" y="670" as="sourcePoint" />
-            <mxPoint x="480" y="620" as="targetPoint" />
+            <mxPoint x="615" y="620" as="sourcePoint" />
+            <mxPoint x="615" y="540" as="targetPoint" />
           </mxGeometry>
         </mxCell>
       </root>
