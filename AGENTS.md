@@ -106,7 +106,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 под входит в Vault по Kubernetes auth. Роль `airflow-worker` и политика `airflow-team`
 одни на все команды, команду Vault берёт из сущности `team-<команда>`
 (`metadata.team`), к которой привязан ServiceAccount. Отдельной AppRole на команду нет
-(условие вопроса 1 встречи 17.12.2026). Пункты 1 («Vault как Secrets Backend») и 3
+(условие вопроса 1 встречи 15.12.2026). Пункты 1 («Vault как Secrets Backend») и 3
 («Динамические секреты») из раздела «Что нужно сделать» сознательно заменены этим
 подходом; Database Secrets Engine в песочнице не используется.
 
@@ -217,7 +217,7 @@ GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/..
 Протоколы ведутся на странице «Airflow + Vault Архитектура. Протокольные встречи»
 (https://kb.bi.group/c/FjZQj2abIY); здесь — их копия.
 
-### Встреча 17.12.2026
+### Встреча 15.12.2026
 
 Тема: защита учётных данных Airflow с помощью HashiCorp Vault.
 
