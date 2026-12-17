@@ -72,7 +72,7 @@ ClickHouse и другими системами остаются в Airflow, п�
 | Включён ли TLS и кто выпустил сертификат | `kubectl -n <ns-vault> exec vault-0 -- vault status` (поле `Address`, схема `https`), `openssl s_client -connect <адрес>:8200` | Нужен ли CA-сертификат (`VAULT_CACERT`, шаг 3) |
 | Распечатан ли Vault, есть ли HA | `vault status`: `Sealed false`, `HA Enabled` | Готовность к работе; при `Sealed true` Vault не отвечает |
 | Кто администратор Vault, как получить токен с правами на настройку | Владельцы Vault | Без этого шаг 1 не выполнить |
-| Как люди входят в Vault (LDAP, OIDC, userpass) | `vault auth list` | Выдача политики `mdm-admin` (шаг 1.2) |
+| Как люди входят в Vault (LDAP, OIDC, userpass) | `vault auth list` | Выдача политики `airflow-team-admin` и привязка к команде (шаги 1.2, 1.5) |
 | Включён ли Kubernetes auth и для какого кластера | `vault auth list`, `vault read auth/kubernetes/config` | Можно ли переиспользовать или нужен новый путь, например `kubernetes-airflow` |
 | Есть ли хранилище `airflow` и что в нём | `vault secrets list`, `vault kv list airflow/` | Не затереть чужие данные (шаг 1.1) |
 | Включён ли аудит и куда он пишет | `vault audit list -detailed` | Шаг 1.1; лог должен лежать на постоянном томе (PVC) |
@@ -110,23 +110,25 @@ Vault перестаёт отвечать на запросы: следите з
 
 ### 1.2. Политики
 
-Файлы политик — в [vault/policies/](../vault/policies/).
+Файлы политик — в [vault/policies/](../vault/policies/). Политик две, и они **общие для
+всех команд**: команду Vault подставляет сам из метаданных сущности (identity entity),
+к которой привязан ServiceAccount воркера или учётка человека (шаг 1.5).
 
-`mdm.hcl` — воркер Airflow, только чтение секретов команды:
+`airflow-team.hcl` — воркеры Airflow, только чтение секретов своей команды:
 
 ```hcl
-path "airflow/data/mdm/*" {
+path "airflow/data/{{identity.entity.metadata.team}}/*" {
   capabilities = ["read"]
 }
 ```
 
-`mdm-admin.hcl` — люди, которые заводят и меняют секреты команды:
+`airflow-team-admin.hcl` — люди, которые заводят и меняют секреты своей команды:
 
 ```hcl
-path "airflow/data/mdm/*" {
+path "airflow/data/{{identity.entity.metadata.team}}/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
-path "airflow/metadata/mdm/*" {
+path "airflow/metadata/{{identity.entity.metadata.team}}/*" {
   capabilities = ["list", "read", "delete"]
 }
 # Чтобы в UI можно было дойти до своей папки.
@@ -136,18 +138,20 @@ path "airflow/metadata/" {
 ```
 
 ```bash
-vault policy write mdm vault/policies/mdm.hcl
-vault policy write mdm-admin vault/policies/mdm-admin.hcl
+vault policy write airflow-team vault/policies/airflow-team.hcl
+vault policy write airflow-team-admin vault/policies/airflow-team-admin.hcl
 ```
 
 Сегменты `data/` и `metadata/` в путях политик обязательны: так KV v2 устроен в API.
-В командах `vault kv ...` их не пишут.
+В командах `vault kv ...` их не пишут. Если у сущности нет `metadata.team`, шаблон не
+раскрывается и путь в политику не попадает: такой токен не читает ничего.
 
-Политику `mdm-admin` выдайте администраторам секретов команды через ваш способ
-входа людей в Vault (LDAP, OIDC). Пример для LDAP-группы:
+Политику `airflow-team-admin` выдайте администраторам секретов команды через ваш способ
+входа людей в Vault (LDAP, OIDC), а команду задайте сущностью (шаг 1.5). Пример для
+LDAP-группы:
 
 ```bash
-vault write auth/ldap/groups/<группа-администраторов-mdm> policies=mdm-admin
+vault write auth/ldap/groups/<группа-администраторов-mdm> policies=airflow-team-admin
 ```
 
 ### 1.3. Kubernetes auth
@@ -158,7 +162,7 @@ vault auth enable kubernetes
 
 Если Kubernetes auth уже включён для другого кластера, включите отдельный путь:
 `vault auth enable -path=kubernetes-airflow kubernetes`, и дальше везде пишите
-`auth/kubernetes-airflow/...`, а воркеру задайте `VAULT_K8S_MOUNT=kubernetes-airflow`.
+`auth/kubernetes-airflow/...`, а воркеру задайте `VAULT_AUTH_MOUNT=kubernetes-airflow`.
 
 Настройка зависит от того, где работает Vault (шаг 0).
 
@@ -220,22 +224,49 @@ vault write auth/kubernetes/config \
 
 ### 1.4. Роль воркера
 
-Роль пускает в Vault только ServiceAccount воркеров Airflow. В Helm-чарте он
-называется `<релиз>-worker`, то есть `airflow-worker`. Проверьте:
+Роль одна на все команды. Она пускает в Vault ServiceAccount-ы из пространства имён
+Airflow, а права определяет сущность команды (шаг 1.5). В Helm-чарте ServiceAccount
+воркеров называется `<релиз>-worker`, то есть `airflow-worker`. Проверьте:
 
 ```bash
 kubectl -n airflow get sa
 ```
 
 ```bash
-vault write auth/kubernetes/role/mdm \
-  bound_service_account_names=airflow-worker \
+vault write auth/kubernetes/role/airflow-worker \
+  bound_service_account_names='*' \
   bound_service_account_namespaces=airflow \
-  token_policies=mdm \
+  alias_name_source=serviceaccount_name \
+  token_policies=airflow-team \
   token_ttl=15m token_max_ttl=1h
 ```
 
-У scheduler, webserver и triggerer свои ServiceAccount, в Vault они не входят.
+`alias_name_source=serviceaccount_name` — имя alias-а в Vault будет `airflow/<имя
+ServiceAccount>`, а не UID: привязка к команде переживёт пересоздание ServiceAccount.
+`bound_service_account_names='*'` безопасно: ServiceAccount без сущности команды
+(scheduler, webserver, triggerer) войдёт, но не прочитает ничего. Для дополнительной
+защиты вместо `*` можно перечислить ServiceAccount-ы воркеров команд.
+
+### 1.5. Сущность команды
+
+Это единственное, что заводится в Vault на каждую команду (кроме её секретов):
+сущность с `metadata team=<команда>` и alias — ServiceAccount воркера команды.
+
+```bash
+ACC=$(vault read -field=accessor sys/auth/kubernetes)
+vault write identity/entity/name/team-mdm metadata=team=mdm
+ID=$(vault read -field=id identity/entity/name/team-mdm)
+vault write identity/entity-alias name=airflow/airflow-worker canonical_id="$ID" mount_accessor="$ACC"
+```
+
+На этапе 1 alias — общий ServiceAccount `airflow-worker`; на этапе 2 — отдельный
+ServiceAccount воркера команды (`airflow/airflow-worker-mdm`). Администраторы секретов
+привязываются так же: сущность `team-mdm-admin` с `metadata team=mdm`, alias — их
+LDAP-группа или OIDC-учётка (или группа Vault с `metadata team=mdm`).
+
+Проверка: под токеном воркера `vault token lookup` показывает `policies [airflow-team
+default]`, `vault kv get airflow/mdm/...` работает, `vault kv get airflow/<другая
+команда>/...` — `403 permission denied`.
 
 ## 2. Образ Airflow
 
@@ -288,8 +319,8 @@ workers:
       value: /etc/ssl/vault/ca.crt
     - name: VAULT_AUTH_METHOD
       value: kubernetes
-    - name: VAULT_K8S_ROLE
-      value: mdm
+    - name: VAULT_AUTH_ROLE
+      value: airflow-worker
     - name: VAULT_KV_MOUNT
       value: airflow
     - name: VAULT_KV_PREFIX
@@ -312,10 +343,11 @@ config:
 
 Пояснения:
 
-- `VAULT_K8S_ROLE` — роль из шага 1.4. Токен ServiceAccount модуль читает сам из
+- `VAULT_AUTH_ROLE` — роль из шага 1.4. Токен ServiceAccount модуль читает сам из
   `/var/run/secrets/kubernetes.io/serviceaccount/token`. Если Kubernetes auth включён по
-  другому пути (шаг 1.3), добавьте `VAULT_K8S_MOUNT`.
-- `VAULT_KV_PREFIX` — папка команды в Vault. Её задаёт воркер, а не DAG.
+  другому пути (шаг 1.3), добавьте `VAULT_AUTH_MOUNT`.
+- `VAULT_KV_PREFIX` — папка команды в Vault. Её задаёт воркер, а не DAG. Если указать
+  чужую папку, Vault ответит 403: команду он определяет по ServiceAccount.
 - `VAULT_CACERT` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ. Секрет
   создаётся так: `kubectl -n airflow create secret generic vault-ca --from-file=ca.crt=<файл>`.
   Если сертификат Vault публично доверенный, уберите `VAULT_CACERT`, `extraVolumes` и
@@ -360,7 +392,8 @@ print(postgres_hook(server='<сервер>', database='<база>', login='<уч
 
 Перенос скриптом [scripts/migrate_connections.py](../scripts/migrate_connections.py):
 ему нужен доступ к метабазе (под scheduler), библиотека `hvac` (есть в образе после
-шага 2) и токен Vault с политикой `mdm-admin`.
+шага 2) и токен администратора секретов команды: вход через LDAP/OIDC, политика
+`airflow-team-admin`, сущность с `team=mdm` (шаг 1.5).
 
 ```bash
 kubectl -n airflow cp scripts/migrate_connections.py <под-scheduler>:/tmp/migrate_connections.py
@@ -398,8 +431,10 @@ DAG вместо `conn_id`:
 4. Проверить DAG-и: запросы видны в аудит-логе Vault, в логе задачи пароль — `***`.
 5. С `--delete`: скопировать ещё раз и удалить из метабазы.
 
-Токен администратора не оставляйте в истории shell и в поде: используйте
-короткоживущий токен (`vault token create -policy=mdm-admin -ttl=1h`).
+Токен администратора не оставляйте в истории shell и в поде: используйте токен
+своего входа (LDAP/OIDC) с коротким сроком жизни (`token_ttl=1h` у метода входа).
+Токен, созданный под root через `vault token create -policy=airflow-team-admin`, не
+привязан к сущности: шаблонная политика ему ничего не даст.
 
 ## 5. Убрать доступ к секретам в Airflow
 
@@ -458,7 +493,7 @@ DAG-и после шага 4 берут пароли из Vault, поэтому 
 
 ## 8. Добавить новый секрет
 
-Администратор секретов команды (политика `mdm-admin`):
+Администратор секретов команды (политика `airflow-team-admin`, сущность с `team=mdm`):
 
 ```bash
 vault kv put airflow/mdm/<сервер>/<база>/<учётка> password='<пароль>' port=5432
@@ -480,16 +515,16 @@ vault kv put airflow/mdm/<сервер>/<база>/<учётка> password='<п�
 1. **Отдельные воркеры команд.** В Helm-чарте один набор воркеров, поэтому
    воркеры команд разворачиваются отдельными Deployment-ами со своими
    ServiceAccount (`airflow-worker-mdm`, `airflow-worker-<команда>`),
-   командой `airflow celery worker -q <команда>` и своими `VAULT_KV_PREFIX` и
-   `VAULT_K8S_ROLE`.
+   командой `airflow celery worker -q <команда>` и своим `VAULT_KV_PREFIX`.
+   `VAULT_AUTH_ROLE` у всех один — `airflow-worker`.
 2. **Маршрутизация задач.** Cluster policy
    [config/airflow_local_settings.py](../config/airflow_local_settings.py)
    отправляет задачи DAG-ов из `dags/<команда>/` в очередь `<команда>`.
-3. **Vault.** Для каждой команды своя папка `airflow/<команда>/`, политики
-   `<команда>` и `<команда>-admin` по образцу [vault/policies/](../vault/policies/) и
-   роль Kubernetes auth с привязкой к ServiceAccount её воркера. Общий набор воркеров
-   из Helm-чарта после этого теряет доступ к Vault (роль `mdm` привязывается к
-   `airflow-worker-mdm`).
+3. **Vault.** Роль и политики не меняются. На каждую команду — папка
+   `airflow/<команда>/` и сущность `team-<команда>` (`metadata team=<команда>`) с
+   alias-ом `airflow/airflow-worker-<команда>` (шаг 1.5). Alias сущности `team-mdm`
+   переносится с общего `airflow/airflow-worker` на `airflow/airflow-worker-mdm`, после
+   чего общий набор воркеров из Helm-чарта не читает ничего.
 4. **Доступ к коду DAG-ов.** Кто может положить файл в `dags/<команда>/`, тот получает
    секреты этой команды. Права на папки DAG-ов (Git, CODEOWNERS, ревью) разделяются
    по командам.

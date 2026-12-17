@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Создаёт .env из .env.example и генерирует случайные ключи.
+# Создаёт .env из .env.example и генерирует случайные ключи и пароли учёток.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,6 +19,7 @@ sed -i.bak \
   -e "s|^AIRFLOW_WEBSERVER_SECRET_KEY=.*|AIRFLOW_WEBSERVER_SECRET_KEY=$(rand_hex)|" \
   -e "s|^VAULT_TEST_PG_PASSWORD=.*|VAULT_TEST_PG_PASSWORD=$(rand_hex)|" \
   -e "s|^MDM_PG_PASSWORD=.*|MDM_PG_PASSWORD=$(rand_hex)|" \
+  -e "s|^AI_OFFICE_PG_PASSWORD=.*|AI_OFFICE_PG_PASSWORD=$(rand_hex)|" \
   .env
 rm -f .env.bak
 echo "Создан .env. Проверьте параметры PG_* — это ваш PostgreSQL."

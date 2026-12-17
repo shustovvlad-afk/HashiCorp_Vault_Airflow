@@ -8,7 +8,7 @@ airflow sync-perm
 # Роль команды: базовый доступ к UI без глобальных прав на DAG-и и без
 # Connections/Variables. Права на конкретные DAG-и выдаёт политика кластера
 # (config/airflow_local_settings.py) через access_control.
-for team in mdm; do
+for team in mdm ai_office; do
   airflow roles create "$team" >/dev/null
   airflow roles add-perms "$team" -r Website "My Profile" "My Password" -a can_read >/dev/null
   airflow roles add-perms "$team" -r "My Profile" "My Password" -a can_edit >/dev/null
@@ -26,3 +26,4 @@ create_user() {  # login role password
 }
 create_user admin Admin "${ADMIN_PASSWORD}"
 create_user mdm mdm "${TEAM_PASSWORD}"
+create_user ai_office ai_office "${TEAM_PASSWORD}"

@@ -9,8 +9,8 @@ airflow/<команда>/<сервер>/<база>/<учётка> (команд�
 В prod то же самое для бывшего соединения pg_bi_mdm:
     postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
 
-Задача check_isolation УСПЕШНА, если Vault не отдаёт ни чужие секреты,
-ни незаведённые учётки.
+Задача check_isolation УСПЕШНА, если Vault не отдаёт ни чужие секреты (в том числе
+секреты команды ai_office), ни незаведённые учётки.
 
 AS IS — DAG mdm_as_is (dags/mdm/as_is.py): conn_id и пароль в метабазе Airflow.
 """
@@ -60,13 +60,14 @@ def mdm_to_be():
         else:
             raise AirflowException("УТЕЧКА: получена учётка postgres")
 
-        # 2. Своей AppRole напрямую в чужую папку: политика mdm пускает только в airflow/mdm/*.
+        # 2. Тем же входом, что у vault_db (токен ServiceAccount воркера), — в чужие папки.
+        #    Политика одна на все команды, но пускает только в airflow/<своя команда>/*.
         client = hvac.Client(url="http://vault:8200")
-        client.auth.approle.login(
-            role_id=Path("/run/vault/role_id").read_text().strip(),
-            secret_id=Path("/run/vault/secret_id").read_text().strip(),
+        client.auth.jwt.jwt_login(
+            role="airflow-worker",
+            jwt=Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip(),
         )
-        for path in ("other_team/any/db/user", "mdm"):
+        for path in (f"ai_office/{SERVER}/{DATABASE}/ai_office_reader", "other_team/any/db/user", "mdm"):
             try:
                 client.secrets.kv.v2.read_secret_version(
                     path=path, mount_point="airflow", raise_on_deleted_version=True

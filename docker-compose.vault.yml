@@ -3,7 +3,9 @@
 #
 # Запускается ПЕРВЫМ: создаёт то, чем пользуется стек Airflow (docker-compose.airflow.yml):
 #   - сеть vault-airflow: в ней Vault и воркеры команд (webserver/scheduler в неё не входят);
-#   - том vault-approle-mdm: role_id/secret_id AppRole воркера команды mdm.
+#   - тома vault-sa-<команда>: токен ServiceAccount воркера команды (имитация Kubernetes).
+# Вход воркеров — JWT auth: одна роль airflow-worker и одна политика airflow-team на все
+# команды; команду Vault определяет по ServiceAccount воркера (см. vault/init.sh).
 # Значения берутся из .env (не коммитится). Root-токен нужен только vault-init.
 name: sandbox-vault
 
@@ -41,11 +43,14 @@ services:
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: ${VAULT_ROOT_TOKEN}
       VAULT_TEAM_ADMIN_PASSWORD: ${VAULT_TEAM_ADMIN_PASSWORD:-admin}
-      MDM_WORKER_IP: ${MDM_WORKER_IP:-172.30.0.102}
+      # Подсеть фиксированных IP воркеров команд: токен Vault работает только из неё.
+      WORKERS_CIDR: ${WORKERS_CIDR:-172.30.0.96/28}
       PG_HOST: ${PG_HOST}
       PG_PORT: ${PG_PORT:-5432}
       MDM_PG_USER: ${MDM_PG_USER:-mdm_reader}
       MDM_PG_PASSWORD: ${MDM_PG_PASSWORD:-}
+      AI_OFFICE_PG_USER: ${AI_OFFICE_PG_USER:-ai_office_reader}
+      AI_OFFICE_PG_PASSWORD: ${AI_OFFICE_PG_PASSWORD:-}
       DATAMART_PG_HOST: ${DATAMART_PG_HOST:-CLSBINDB02}
       DATAMART_PG_PORT: ${DATAMART_PG_PORT:-5432}
       DATAMART_PG_DB: ${DATAMART_PG_DB:-bi_datamart_prod_01}
@@ -53,7 +58,8 @@ services:
       DATAMART_PG_PASSWORD: ${DATAMART_PG_PASSWORD:-}
     volumes:
       - ./vault:/vault-init:ro
-      - approle-mdm:/out/mdm
+      - sa-mdm:/out/mdm
+      - sa-ai-office:/out/ai_office
     networks: [vault-airflow]
     depends_on:
       vault:
@@ -65,7 +71,7 @@ services:
     restart: "no"
 
 networks:
-  # Общая сеть со стеком Airflow. Фиксированный IP воркера (MDM_WORKER_IP) лежит
+  # Общая сеть со стеком Airflow. Фиксированные IP воркеров (WORKERS_CIDR) лежат
   # вне SANDBOX_IP_RANGE, поэтому их не займёт контейнер с динамическим адресом.
   vault-airflow:
     name: vault-airflow
@@ -76,6 +82,8 @@ networks:
 
 volumes:
   vault-logs:
-  # Креды AppRole воркера mdm; стек Airflow подключает том как external.
-  approle-mdm:
-    name: vault-approle-mdm
+  # Токены ServiceAccount воркеров; стек Airflow подключает тома как external.
+  sa-mdm:
+    name: vault-sa-mdm
+  sa-ai-office:
+    name: vault-sa-ai_office

@@ -2,12 +2,13 @@
 
 DAG-файл должен лежать в ``dags/<команда>/``. Все задачи такого DAG-а
 принудительно отправляются в Celery-очередь своей команды, которую слушает
-только воркер этой команды со своей AppRole в Vault. Указать в DAG-е другую
+только воркер этой команды. Указать в DAG-е другую
 очередь (``queue="..."``) нельзя — политика её перезапишет. Поэтому DAG получает
 через ``vault_db`` только секреты своей команды (``airflow/<команда>/...``).
 
-Сейчас команда одна — ``mdm``. Вторая команда добавляется в ``TEAMS`` вместе со
-своим воркером, AppRole и политикой Vault (см. README).
+Воркер команды входит в Vault по токену своего ServiceAccount; роль и политика Vault
+одни на все команды, команду Vault определяет по ServiceAccount. Новая команда
+добавляется в ``TEAMS`` вместе со своим воркером и сущностью в Vault (см. README).
 
 Права в UI: DAG видят и запускают только пользователи с ролью своей команды
 (роль ``mdm`` создаёт docker/airflow/init.sh).
@@ -20,7 +21,7 @@ from pathlib import Path
 from airflow.exceptions import AirflowClusterPolicyViolation
 
 DAGS_ROOT = Path("/opt/airflow/dags")
-TEAMS = frozenset({"mdm"})
+TEAMS = frozenset({"mdm", "ai_office"})
 
 
 def _team_of(fileloc: str) -> str | None:

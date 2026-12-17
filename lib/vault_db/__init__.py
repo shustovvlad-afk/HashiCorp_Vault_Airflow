@@ -16,14 +16,15 @@ DAG знает только сервер, базу и учётку. Пароль
         conn_type  необязательно (по умолчанию postgres)
 
 Команду (``mdm``) задаёт не DAG, а воркер: переменная окружения ``VAULT_KV_PREFIX``.
-В Vault воркер входит под ролью своей команды: по AppRole (файлы ``role_id``/``secret_id``,
-песочница) или через Kubernetes auth по токену ServiceAccount пода (prod). Политика
-пускает его только в ``airflow/<команда>/*``. Каждое чтение пишется в аудит Vault.
+В Vault воркер входит по токену своего ServiceAccount (JWT). Роль Vault и политика
+одни на все команды; команду Vault определяет по ServiceAccount (сущность команды,
+``metadata.team``) и пускает только в ``airflow/<команда>/*``. Если воркер укажет
+чужой ``VAULT_KV_PREFIX``, Vault ответит 403. Каждое чтение пишется в аудит Vault.
 
 Пароль регистрируется в маскировщике логов Airflow: ``print(password)`` даст ``***``.
 Код задачи выполняется в том же процессе, поэтому полностью спрятать пароль от
-автора DAG-а нельзя. Защита: доступ только к секретам своей команды, привязка
-AppRole к IP воркера, аудит чтений и регулярная смена паролей.
+автора DAG-а нельзя. Защита: доступ только к секретам своей команды, аудит чтений
+и регулярная смена паролей (следующий шаг — динамические учётки Vault).
 
 Настройки воркера (переменные окружения):
 
@@ -32,15 +33,15 @@ AppRole к IP воркера, аудит чтений и регулярная с
   (по умолчанию — системные корневые сертификаты);
 * ``VAULT_KV_MOUNT`` — mount KV v2 (по умолчанию ``airflow``);
 * ``VAULT_KV_PREFIX`` — папка команды в KV (обязательно, например ``mdm``);
-* ``VAULT_AUTH_METHOD`` — ``approle`` (по умолчанию) или ``kubernetes``.
+* ``VAULT_AUTH_METHOD`` — ``jwt`` (по умолчанию) или ``kubernetes``;
+* ``VAULT_AUTH_ROLE`` — роль в Vault (по умолчанию ``airflow-worker``);
+* ``VAULT_AUTH_MOUNT`` — путь метода входа (по умолчанию ``jwt`` / ``kubernetes``);
+* ``VAULT_SA_TOKEN_FILE`` — токен ServiceAccount
+  (по умолчанию ``/var/run/secrets/kubernetes.io/serviceaccount/token``).
 
-Для ``approle``: ``VAULT_ROLE_ID_FILE`` / ``VAULT_SECRET_ID_FILE`` — файлы AppRole
-(по умолчанию ``/run/vault/role_id`` и ``/run/vault/secret_id``).
-
-Для ``kubernetes``: ``VAULT_K8S_ROLE`` — роль в Vault (обязательно);
-``VAULT_K8S_MOUNT`` — путь метода (по умолчанию ``kubernetes``);
-``VAULT_K8S_TOKEN_FILE`` — токен ServiceAccount
-(по умолчанию ``/var/run/secrets/kubernetes.io/serviceaccount/token``).
+``jwt`` — Vault сам проверяет подпись токена (в prod — по ключам кластера,
+``oidc_discovery_url``). ``kubernetes`` — Vault спрашивает API Kubernetes
+(TokenReview), поэтому токен удалённого пода сразу перестаёт работать.
 """
 
 from __future__ import annotations
@@ -143,23 +144,16 @@ def _read_secret(path: str) -> dict:
 
 
 def _login(client) -> None:
-    method = os.environ.get("VAULT_AUTH_METHOD", "approle").strip().lower()
-    if method == "approle":
-        client.auth.approle.login(
-            role_id=_read_file("VAULT_ROLE_ID_FILE", "/run/vault/role_id"),
-            secret_id=_read_file("VAULT_SECRET_ID_FILE", "/run/vault/secret_id"),
-        )
-    elif method == "kubernetes":
-        role = os.environ.get("VAULT_K8S_ROLE", "").strip()
-        if not role:
-            raise VaultDbError("VAULT_AUTH_METHOD=kubernetes, но не задан VAULT_K8S_ROLE")
-        client.auth.kubernetes.login(
-            role=role,
-            jwt=_read_file("VAULT_K8S_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
-            mount_point=os.environ.get("VAULT_K8S_MOUNT", "kubernetes"),
-        )
+    method = os.environ.get("VAULT_AUTH_METHOD", "jwt").strip().lower()
+    if method not in ("jwt", "kubernetes"):
+        raise VaultDbError(f"VAULT_AUTH_METHOD={method!r}: поддерживаются jwt и kubernetes")
+    role = os.environ.get("VAULT_AUTH_ROLE", "airflow-worker").strip()
+    mount = os.environ.get("VAULT_AUTH_MOUNT", method).strip()
+    token = _read_file("VAULT_SA_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token")
+    if method == "jwt":
+        client.auth.jwt.jwt_login(role=role, jwt=token, path=mount)
     else:
-        raise VaultDbError(f"VAULT_AUTH_METHOD={method!r}: поддерживаются approle и kubernetes")
+        client.auth.kubernetes.login(role=role, jwt=token, mount_point=mount)
 
 
 def _read_file(env: str, default: str) -> str:

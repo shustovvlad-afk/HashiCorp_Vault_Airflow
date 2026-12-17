@@ -2,10 +2,10 @@
 #   docker compose -f docker-compose.vault.yml up -d          # сначала Vault
 #   docker compose -f docker-compose.airflow.yml up -d --build
 #
-# От стека Vault нужны сеть vault-airflow и том vault-approle-mdm (external).
+# От стека Vault нужны сеть vault-airflow и тома vault-sa-<команда> (external).
 # Airflow о Vault не знает: secrets backend не настроен. Пароли к базам DAG получает
-# через модуль lib/vault_db (from vault_db import postgres_hook) только на воркере mdm.
-# В сеть Vault входит ТОЛЬКО воркер mdm; webserver, scheduler, БД и Redis —
+# через модуль lib/vault_db (from vault_db import postgres_hook) только на воркерах команд.
+# В сеть Vault входят ТОЛЬКО воркеры команд (mdm, ai_office); webserver, scheduler, БД и Redis —
 # во внутренней сети airflow и Vault не видят.
 # Ресурсы урезаны под ноутбук (~2 ГБ): 1 процесс gunicorn, 1 парсер DAG-ов,
 # 1 задача на воркер. Значения можно поднять через .env.
@@ -43,7 +43,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS: "false"
     # Маскирование секретов в логах и UI.
     AIRFLOW__CORE__HIDE_SENSITIVE_VAR_CONN_FIELDS: "true"
-    AIRFLOW__CORE__SENSITIVE_VAR_CONN_NAMES: "secret_id,role_id,conn_uri"
+    AIRFLOW__CORE__SENSITIVE_VAR_CONN_NAMES: "token,jwt,conn_uri"
     AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.session
   volumes:
     - ./dags:/opt/airflow/dags:ro
@@ -135,23 +135,25 @@ services:
         limits: {cpus: "1.0", memory: 768m}
     restart: unless-stopped
 
-  # Воркер команды mdm: слушает только очередь mdm, входит в Vault по AppRole mdm.
-  airflow-worker-mdm:
+  # Воркер команды mdm: слушает только очередь mdm. В Vault входит по токену своего
+  # ServiceAccount (том vault-sa-mdm смонтирован туда же, куда Kubernetes кладёт токен).
+  # Роль и политика Vault общие для всех команд; команду Vault берёт из ServiceAccount.
+  airflow-worker-mdm: &team-worker
     <<: *airflow-common
     command: celery worker --queues mdm --celery-hostname mdm@%h
-    environment:
+    environment: &team-worker-env
       <<: *airflow-env
       # Для lib/vault_db. Папку команды задаёт воркер, а не DAG.
       VAULT_ADDR: http://vault:8200
       VAULT_KV_MOUNT: airflow
       VAULT_KV_PREFIX: mdm
-      VAULT_ROLE_ID_FILE: /run/vault/role_id
-      VAULT_SECRET_ID_FILE: /run/vault/secret_id
+      VAULT_AUTH_METHOD: jwt
+      VAULT_AUTH_ROLE: airflow-worker
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
       - airflow-logs:/opt/airflow/logs
-      - approle-mdm:/run/vault:ro
+      - sa-mdm:/var/run/secrets/kubernetes.io/serviceaccount:ro
     networks:
       airflow: {}
       vault-airflow:
@@ -162,8 +164,25 @@ services:
         limits: {cpus: "1.0", memory: 768m}
     restart: unless-stopped
 
+  # Воркер команды ai_office: то же самое, отличаются очередь, папка KV, ServiceAccount и IP.
+  airflow-worker-ai-office:
+    <<: *team-worker
+    command: celery worker --queues ai_office --celery-hostname ai_office@%h
+    environment:
+      <<: *team-worker-env
+      VAULT_KV_PREFIX: ai_office
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
+      - airflow-logs:/opt/airflow/logs
+      - sa-ai-office:/var/run/secrets/kubernetes.io/serviceaccount:ro
+    networks:
+      airflow: {}
+      vault-airflow:
+        ipv4_address: ${AI_OFFICE_WORKER_IP:-172.30.0.103}
+
   # Разовые команды, которым нужны и метабаза, и Vault (scripts/migrate_connections.py).
-  # Без AppRole: токен передаётся явно (VAULT_TOKEN админа команды).
+  # Без токена ServiceAccount: токен Vault передаётся явно (VAULT_TOKEN админа команды).
   #   docker compose -f docker-compose.airflow.yml run --rm airflow-cli <команда>
   airflow-cli:
     <<: *airflow-common
@@ -187,7 +206,10 @@ networks:
 volumes:
   airflow-db:
   airflow-logs:
-  # Создаётся стеком Vault; vault-init кладёт туда role_id/secret_id.
-  approle-mdm:
-    name: vault-approle-mdm
+  # Создаются стеком Vault; vault-init кладёт туда токен ServiceAccount воркера.
+  sa-mdm:
+    name: vault-sa-mdm
+    external: true
+  sa-ai-office:
+    name: vault-sa-ai_office
     external: true
