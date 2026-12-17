@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <title>Airflow + Vault Архитектура</title>
-  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 25) -->
+  <!-- Источник: https://kb.bi.group/document/view/e772dc9b-9184-4353-9768-6af43b5ac0de (версия 27) -->
   <!-- Расположение: BI Innovations / Data office/Data Management/DE Проекты команды/Технические сервисы/AIRFLOW (автоматизация сервисов) / Airflow + Vault Архитектура -->
 </head>
 
@@ -14,6 +14,8 @@
   <h2 id="93bf62ed-e8f5-46d8-a1db-bd5fa3d32f61">GIT</h2><p><a href="https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads" rel="noopener noreferrer nofollow" target="_blank">https://git.bi.group/mdm/arhitecture/-/tree/main/Airflow_vault?ref_type=heads</a></p>
   <h2 id="d617fe0b-7656-4e28-803b-40acf594c095">Контекст проблемы</h2>
   <h3 id="accb1b17-876c-4af3-8de8-b44a2cd368c0">As is</h3><p>Учётные данные к внешним системам (базам данных, API, хранилищам) хранятся в <strong>соединениях Airflow</strong> (Admin → Connections). Пароль лежит в метабазе Airflow, в таблице <code>connection</code>.</p>
+  <p><img alt="Схема As is: пароли в метабазе Airflow, DAG etl_occ_sandbox" height="630px" src="images/airflow_as_is.png" width="900px"/></p>
+  <p><em>Схема As is на примере DAG etl_occ_sandbox в prod Airflow: пароли соединений лежат в метабазе, под задачи получает их в открытом виде, разграничения по командам и аудита чтения нет</em></p>
   <p><img alt="Соединение pg_bi_mdm в UI Airflow" height="396px" src="images/pg_bi_mdm.png" width="609px"/></p>
   <p><em>Пример такого соединение pg_bi_mdm в UI Airflow (Admin → Connections → Edit Connection)</em></p>
   <p>Поле Password в форме редактирования выглядит пустым, но это не защита: интерфейс просто не показывает сохранённое значение. Код, который выполняется в Airflow, получает пароль в открытом виде.</p>
