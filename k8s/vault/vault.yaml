@@ -1,0 +1,104 @@
+# Песочница: HashiCorp Vault в k3d (namespace vault), dev-режим.
+# Применяет scripts/k8s_up.sh; root-токен берётся из Secret vault-root (создаётся из .env).
+#
+# Наружу (на порт компьютера) Vault не публикуется: иначе под мог бы прийти к нему через
+# host.docker.internal в обход NetworkPolicy. UI и CLI — через kubectl:
+#   kubectl -n vault port-forward svc/vault 8200:8200     # затем http://localhost:8200
+#   kubectl -n vault exec -it deploy/vault -- vault ...
+#
+# Kubernetes auth: Vault проверяет токены подов через API кластера (TokenReview) от имени
+# своего ServiceAccount vault, поэтому ему нужна роль system:auth-delegator.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vault
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault
+  namespace: vault
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-token-reviewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault
+    namespace: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault
+  namespace: vault
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vault}
+  template:
+    metadata:
+      labels: {app: vault}
+    spec:
+      serviceAccountName: vault
+      containers:
+        - name: vault
+          image: hashicorp/vault:1.18
+          imagePullPolicy: IfNotPresent
+          # Dev-режим: in-memory, авто-unseal. Только для песочницы!
+          # После перезапуска пода Vault пустой: снова запустите Job vault-init (scripts/k8s_up.sh).
+          args: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+          env:
+            - name: VAULT_DEV_ROOT_TOKEN_ID
+              valueFrom: {secretKeyRef: {name: vault-root, key: token}}
+            - name: VAULT_ADDR
+              value: http://127.0.0.1:8200
+            - name: SKIP_SETCAP
+              value: "true"
+          ports:
+            - {name: http, containerPort: 8200}
+          readinessProbe:
+            exec: {command: ["vault", "status"]}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: logs, mountPath: /vault/logs}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+      volumes:
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  namespace: vault
+spec:
+  type: ClusterIP
+  selector: {app: vault}
+  ports:
+    - {name: http, port: 8200, targetPort: 8200}
+---
+# В Vault ходят только поды задач команд (метка vault-client=true ставит политика кластера
+# Airflow) и Job vault-init. Scheduler, DAG processor и webserver Airflow Vault не видят.
+# kubectl port-forward идёт через API Kubernetes мимо NetworkPolicy — это доступ
+# администратора кластера.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-clients
+  namespace: vault
+spec:
+  podSelector: {matchLabels: {app: vault}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: airflow}}
+          podSelector: {matchLabels: {vault-client: "true"}}

@@ -5,12 +5,11 @@
 host, schema и login становятся частью пути, в секрете остаются password, port и conn_type.
 После переноса DAG вызывает vault_db.postgres_hook(server, database, login) вместо conn_id.
 
-Запуск в служебном контейнере airflow-cli (есть доступ и к метабазе, и к Vault):
+Запуск в разовом поде scripts/airflow_cli.sh (есть доступ и к метабазе, и к Vault):
 
-    docker compose -f docker-compose.airflow.yml run --rm \\
-      -e VAULT_TOKEN=<токен админа команды> \\
-      airflow-cli python /scripts/migrate_connections.py \\
-      --team mdm --conn-id my_pg [--conn-id ...] [--delete]
+    ./scripts/airflow_cli.sh VAULT_TOKEN=<токен админа команды> -- \\
+      python - --team mdm --conn-id my_pg [--conn-id ...] [--delete] \\
+      < scripts/migrate_connections.py
 
 Без --delete соединения только копируются в Vault (удобно сначала перевести DAG-и).
 """
@@ -28,7 +27,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--team", required=True, help="папка команды: airflow/<team>/...")
     p.add_argument("--conn-id", action="append", required=True, help="conn_id (можно несколько раз)")
-    p.add_argument("--vault-addr", default=os.environ.get("VAULT_ADDR", "http://vault:8200"))
+    p.add_argument("--vault-addr", default=os.environ.get("VAULT_ADDR", "http://vault.vault.svc:8200"))
     p.add_argument("--mount-point", default="airflow")
     p.add_argument("--delete", action="store_true", help="удалить соединение из метабазы после переноса")
     p.add_argument("--dry-run", action="store_true", help="показать, что будет записано, без изменений")
@@ -39,7 +38,7 @@ def main() -> int:
     args = parse_args()
     token = os.environ.get("VAULT_TOKEN")
     if not token and not args.dry_run:
-        print("Задайте VAULT_TOKEN (токен с политикой <team>-admin).", file=sys.stderr)
+        print("Задайте VAULT_TOKEN (токен администратора секретов команды, политика airflow-team-admin).", file=sys.stderr)
         return 2
 
     from airflow.models import Connection

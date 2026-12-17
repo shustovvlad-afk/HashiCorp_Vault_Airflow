@@ -1,8 +1,10 @@
 """TO BE: пароль DAG не знает — его выдаёт Vault через модуль vault_db.
 
 DAG указывает только сервер, базу и учётку. Модуль vault_db читает секрет
-airflow/<команда>/<сервер>/<база>/<учётка> (команду задаёт воркер: VAULT_KV_PREFIX=mdm)
+airflow/<команда>/<сервер>/<база>/<учётка> (команду задаёт политика кластера: VAULT_KV_PREFIX=mdm)
 и отдаёт готовый PostgresHook. В метабазе, конфиге и UI Airflow соединения нет.
+Задача выполняется в своём поде (KubernetesExecutor) с ServiceAccount airflow-worker-mdm,
+его и папку команды подставляет политика кластера.
 
 В песочнице: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
 (БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
@@ -46,6 +48,7 @@ def mdm_to_be():
 
     @task
     def check_isolation() -> None:
+        import os
         from pathlib import Path
 
         import hvac
@@ -60,10 +63,10 @@ def mdm_to_be():
         else:
             raise AirflowException("УТЕЧКА: получена учётка postgres")
 
-        # 2. Тем же входом, что у vault_db (токен ServiceAccount воркера), — в чужие папки.
+        # 2. Тем же входом, что у vault_db (токен ServiceAccount пода), — в чужие папки.
         #    Политика одна на все команды, но пускает только в airflow/<своя команда>/*.
-        client = hvac.Client(url="http://vault:8200")
-        client.auth.jwt.jwt_login(
+        client = hvac.Client(url=os.environ["VAULT_ADDR"])
+        client.auth.kubernetes.login(
             role="airflow-worker",
             jwt=Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip(),
         )

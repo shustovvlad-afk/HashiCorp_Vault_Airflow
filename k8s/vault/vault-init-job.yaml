@@ -1,0 +1,39 @@
+# Настройка Vault (vault/init.sh). Скрипт и политики — ConfigMap vault-init-files,
+# переменные (root-токен, пароли учёток из .env) — Secret vault-init-env.
+# Оба создаёт scripts/k8s_up.sh. Перезапуск: kubectl -n vault delete job vault-init и
+# снова scripts/k8s_up.sh (или kubectl apply этого файла).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-init
+  namespace: vault
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: vault-init}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: vault-init
+          image: hashicorp/vault:1.18
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/vault-init/init.sh"]
+          env:
+            - name: VAULT_ADDR
+              value: http://vault.vault.svc:8200
+          envFrom:
+            - secretRef: {name: vault-init-env}
+          volumeMounts:
+            - {name: files, mountPath: /vault-init/init.sh, subPath: init.sh}
+            - {name: policies, mountPath: /vault-init/policies}
+          resources:
+            # Меньше нельзя: бинарник vault большой, при 64m CLI зависает.
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - name: files
+          configMap: {name: vault-init-files}
+        - name: policies
+          configMap: {name: vault-policies}

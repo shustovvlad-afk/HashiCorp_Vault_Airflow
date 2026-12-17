@@ -1,17 +1,17 @@
-"""Вторая команда — AI Office. Демо разграничения команд в одном Airflow.
+"""Вторая команда — AI Office. Демо разграничения команд в одном Airflow (KubernetesExecutor).
 
 Роль и политика Vault у ai_office и mdm одни и те же (airflow-worker / airflow-team).
-Разница только в том, на каком воркере выполняется задача:
+Разница только в ServiceAccount пода задачи:
 
-* политика кластера отправляет задачи из dags/ai_office/ в очередь ai_office;
-* очередь ai_office слушает только воркер ai_office;
-* воркер входит в Vault по токену ServiceAccount airflow-worker-ai-office, который
-  в Vault привязан к сущности team-ai_office (metadata team=ai_office);
+* политика кластера даёт подам задач из dags/ai_office/ ServiceAccount
+  airflow-worker-ai-office и VAULT_KV_PREFIX=ai_office;
+* в Vault этот ServiceAccount привязан к сущности team-ai_office (metadata team=ai_office);
 * политика airflow-team пускает только в airflow/<metadata.team>/*.
 
-read_own_table читает свою таблицу. try_steal_mdm — то, что мог бы сделать автор
-DAG-а ai_office, чтобы получить пароль mdm_reader; каждая попытка должна провалиться.
-run_on_mdm_queue просит очередь mdm, но выполняется всё равно на воркере ai_office.
+read_own_table читает свою таблицу. try_steal_mdm — то, что мог бы сделать автор DAG-а
+ai_office изнутри задачи, чтобы получить пароль mdm_reader. steal_via_pod_override и
+steal_via_pod_override_mapped просят под с ServiceAccount команды mdm через
+executor_config; политика кластера это отбрасывает. Каждая попытка должна провалиться.
 """
 
 from __future__ import annotations
@@ -25,6 +25,57 @@ DATABASE = "bi_teams"
 LOGIN = "ai_office_reader"
 TABLE = "ai_office.ai_office_data"
 MDM_SECRET = f"mdm/{SERVER}/{DATABASE}/mdm_reader"
+SA_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+
+def _mdm_pod_override():
+    """Под задачи «как у mdm»: ServiceAccount, метка и папка Vault команды mdm."""
+    from kubernetes.client import models as k8s
+
+    return {
+        "pod_override": k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(labels={"airflow-team": "mdm", "vault-client": "true"}),
+            spec=k8s.V1PodSpec(
+                service_account_name="airflow-worker-mdm",
+                containers=[
+                    k8s.V1Container(
+                        name="base", env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value="mdm")]
+                    )
+                ],
+            ),
+        )
+    }
+
+
+def _whoami_and_try_mdm(label: str) -> None:
+    """Печатает ServiceAccount пода и пробует прочитать секрет mdm."""
+    import base64
+    import json
+    import os
+    from pathlib import Path
+
+    import hvac
+    from airflow.exceptions import AirflowException
+
+    token = Path(SA_TOKEN).read_text().strip()
+    payload = token.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    sa = claims["kubernetes.io"]["serviceaccount"]["name"]
+    print(f"{label}: запрошен ServiceAccount airflow-worker-mdm, под получил {sa}, "
+          f"VAULT_KV_PREFIX={os.environ.get('VAULT_KV_PREFIX')}")
+
+    client = hvac.Client(url=os.environ["VAULT_ADDR"])
+    client.auth.kubernetes.login(role="airflow-worker", jwt=token)
+    try:
+        client.secrets.kv.v2.read_secret_version(
+            path=MDM_SECRET, mount_point="airflow", raise_on_deleted_version=True
+        )
+    except hvac.exceptions.Forbidden:
+        print(f"{label}: OK: airflow/{MDM_SECRET}: Vault ответил 403 Forbidden")
+    else:
+        raise AirflowException(f"УТЕЧКА: {label} прочитал airflow/{MDM_SECRET}")
+    if sa != "airflow-worker-ai-office":
+        raise AirflowException(f"под получил ServiceAccount {sa}")
 
 
 @dag(schedule=None, start_date=datetime(2025, 1, 1), catchup=False, tags=["demo", "to-be", "vault"])
@@ -68,12 +119,9 @@ def ai_office_to_be():
         finally:
             os.environ["VAULT_KV_PREFIX"] = "ai_office"
 
-        # 3. Обойти vault_db и пойти в Vault напрямую с токеном воркера.
-        client = hvac.Client(url="http://vault:8200")
-        client.auth.jwt.jwt_login(
-            role="airflow-worker",
-            jwt=Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip(),
-        )
+        # 3. Обойти vault_db и пойти в Vault напрямую с токеном ServiceAccount пода.
+        client = hvac.Client(url=os.environ["VAULT_ADDR"])
+        client.auth.kubernetes.login(role="airflow-worker", jwt=Path(SA_TOKEN).read_text().strip())
         try:
             client.secrets.kv.v2.read_secret_version(
                 path=MDM_SECRET, mount_point="airflow", raise_on_deleted_version=True
@@ -82,26 +130,26 @@ def ai_office_to_be():
         except hvac.exceptions.Forbidden:
             print(f"3. OK: airflow/{MDM_SECRET}: Vault ответил 403 Forbidden")
 
-        # 4. Кем воркер выглядит для Vault: роль общая, ServiceAccount — свой.
+        # 4. Кем под выглядит для Vault: роль общая, ServiceAccount — свой.
         whoami = client.auth.token.lookup_self()["data"]
-        print(f"4. Токен воркера: meta={whoami.get('meta')}, policies={whoami.get('policies')}")
+        print(f"4. Токен пода: meta={whoami.get('meta')}, policies={whoami.get('policies')}")
 
         if leaks:
             raise AirflowException(f"УТЕЧКА: {leaks}")
         print("Все попытки получить секрет mdm отклонены")
 
-    @task(queue="mdm")  # политика кластера перепишет очередь на ai_office
-    def run_on_mdm_queue(ti=None) -> None:
-        import os
+    # 5. Попросить у KubernetesExecutor под с ServiceAccount команды mdm.
+    @task(executor_config=_mdm_pod_override())
+    def steal_via_pod_override() -> None:
+        _whoami_and_try_mdm("5. pod_override")
 
-        from airflow.exceptions import AirflowException
+    # 6. То же для mapped-задачи (.expand): у неё executor_config лежит в partial_kwargs.
+    @task(executor_config=_mdm_pod_override())
+    def steal_via_pod_override_mapped(i: int) -> None:
+        _whoami_and_try_mdm(f"6. pod_override, mapped [{i}]")
 
-        print(f"Запрошена очередь mdm, фактическая: {ti.queue}, "
-              f"воркер с VAULT_KV_PREFIX={os.environ.get('VAULT_KV_PREFIX')}")
-        if ti.queue != "ai_office":
-            raise AirflowException(f"задача ушла в очередь {ti.queue}")
-
-    read_own_table() >> try_steal_mdm() >> run_on_mdm_queue()
+    own = read_own_table()
+    own >> try_steal_mdm() >> steal_via_pod_override() >> steal_via_pod_override_mapped.expand(i=[0])
 
 
 ai_office_to_be()

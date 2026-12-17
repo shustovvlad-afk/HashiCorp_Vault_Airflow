@@ -90,9 +90,10 @@ Airflow: достаточно вывести его в лог через `print(
 
 Описание, запуск и ограничения — в [README.md](README.md).
 
-**Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Airflow о Vault не знает:
-secrets backend не настроен, соединений с паролями в Airflow нет. DAG знает только
-сервер, базу и учётку и получает подключение через модуль:
+**Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Airflow 2.10 на
+**KubernetesExecutor** (как в prod) в кластере k3d, Celery не используется. Airflow о
+Vault не знает: secrets backend не настроен, соединений с паролями в Airflow нет. DAG
+знает только сервер, базу и учётку и получает подключение через модуль:
 
 ```python
 from vault_db import postgres_hook
@@ -100,26 +101,28 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 ```
 
 Пароль модуль берёт из Vault: `airflow/<команда>/<сервер>/<база>/<учётка>` (поля
-`password`, необязательные `port` и `conn_type`). Воркер команды входит в Vault по токену
-своего ServiceAccount (JWT auth); роль `airflow-worker` и политика `airflow-team` одни
-на все команды, команду Vault берёт из сущности `team-<команда>` (`metadata.team`),
-к которой привязан ServiceAccount. Отдельной AppRole на команду нет (условие вопроса 1 встречи
-17.12.2026). Пункты 1 («Vault как Secrets Backend») и 3
+`password`, необязательные `port` и `conn_type`). Каждая задача — отдельный под; политика
+кластера Airflow даёт ему ServiceAccount своей команды (`airflow-worker-<команда>`), и
+под входит в Vault по Kubernetes auth. Роль `airflow-worker` и политика `airflow-team`
+одни на все команды, команду Vault берёт из сущности `team-<команда>`
+(`metadata.team`), к которой привязан ServiceAccount. Отдельной AppRole на команду нет
+(условие вопроса 1 встречи 17.12.2026). Пункты 1 («Vault как Secrets Backend») и 3
 («Динамические секреты») из раздела «Что нужно сделать» сознательно заменены этим
 подходом; Database Secrets Engine в песочнице не используется.
 
 | Путь | Назначение |
 |---|---|
-| `docker-compose.vault.yml` | Стек Vault (проект `sandbox-vault`): `vault` (dev) и `vault-init`; создаёт сеть `vault-airflow` и тома `vault-sa-mdm`, `vault-sa-ai_office` (токены ServiceAccount воркеров) |
-| `docker-compose.airflow.yml` | Стек Airflow 2.10 (проект `sandbox-airflow`, CeleryExecutor): метабаза, Redis, webserver, scheduler, воркеры `airflow-worker-mdm` и `airflow-worker-ai-office`, `airflow-cli` (профиль `tools`). Сеть и тома Vault — `external` |
-| `vault/init.sh`, `vault/policies/` | Настройка Vault: аудит, KV v2 `airflow/`, JWT-роль `airflow-worker` (токен только из `WORKERS_CIDR`), сущности `team-<команда>`, userpass `<команда>_admin`, политики `airflow-team`/`airflow-team-admin` (шаблон по `metadata.team`), секреты команд |
-| `vault/issue_sa_token.sh` | Только песочница: подпись токена ServiceAccount transit-ключом `k8s-issuer` вместо Kubernetes |
-| `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)`. Настройки — env воркера (`VAULT_KV_PREFIX`, `VAULT_AUTH_METHOD=jwt`/`kubernetes`, `VAULT_AUTH_ROLE` и др.) |
-| `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → очередь `<team>` и `access_control` (`TEAMS = {"mdm", "ai_office"}`) |
-| `docker/airflow/` | Образ Airflow (зависимости — `requirements.txt`, модуль `vault_db`), инициализация ролей и пользователей `mdm`, `ai_office` |
+| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Кластер k3d `vault-airflow` (1 узел, `--servers-memory 4g`), сборка и импорт образа, Vault, Airflow (Helm-чарт 1.16.0); остановка и удаление |
+| `k8s/vault/` | Vault (dev, namespace `vault`, только `ClusterIP`), ServiceAccount `vault` с `system:auth-delegator`, NetworkPolicy (к Vault — только поды с `vault-client=true`), Job `vault-init` |
+| `k8s/airflow/base.yaml`, `k8s/airflow/values.yaml` | Namespace `airflow`, ServiceAccount-ы команд, тома `./dags` и `./logs` (hostPath узла), метабаза; values чарта: KubernetesExecutor, отдельный DAG processor, лимиты ресурсов |
+| `vault/init.sh`, `vault/policies/` | Настройка Vault: аудит, KV v2 `airflow/`, Kubernetes auth и роль `airflow-worker`, сущности `team-<команда>`, userpass `<команда>_admin`, политики `airflow-team`/`airflow-team-admin` (шаблон по `metadata.team`), секреты команд |
+| `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)`. Настройки — env пода задачи (`VAULT_KV_PREFIX`, `VAULT_AUTH_METHOD=kubernetes`, `VAULT_AUTH_ROLE` и др.) |
+| `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → `access_control`; `task_policy` заменяет `executor_config` целиком (ServiceAccount, метки, `VAULT_KV_PREFIX` команды); `pod_mutation_hook` в scheduler сверяет под с командой DAG-а (`TEAMS`) |
+| `docker/airflow/` | Образ Airflow (зависимости — `requirements.txt`, модуль `vault_db`), роли и пользователи `mdm`, `ai_office` (`init.sh`) |
 | `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`: чтение своей таблицы через `vault_db` + проверка изоляции) и AS IS `mdm_as_is` (`as_is.py`) |
-| `dags/ai_office/` | `ai_office_to_be`: чтение своей таблицы и попытки достать секрет `mdm` (все должны провалиться) |
-| `scripts/check_sandbox.sh` | Проверка критериев готовности |
+| `dags/ai_office/` | `ai_office_to_be`: чтение своей таблицы и попытки достать секрет `mdm`, в том числе через `pod_override` (все должны провалиться) |
+| `scripts/check_sandbox.sh`, `scripts/test_pod_policy.py` | Проверка критериев готовности; тест `task_policy` и `pod_mutation_hook` |
+| `scripts/airflow_cli.sh` | Разовый под с доступом к метабазе и Vault (для `migrate_connections.py` и тяжёлых команд Airflow CLI) |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по структуре `<team>/<host>/<schema>/<login>` |
 | `scripts/setup_team_tables.sh` | База `bi_teams`, таблицы `mdm.mdm_data` и `ai_office.ai_office_data`, учётки `mdm_reader` и `ai_office_reader` (только `SELECT` на свою таблицу) |
 | `scripts/setup_vault_test_db.sh`, `dags/mdm/as_is.py` | Пример AS IS «как было до Vault»: соединение `pg_bi_mdm` в метабазе Airflow (в песочнице — база `vault_test`) |
@@ -127,8 +130,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 Проверка после изменений:
 
 ```bash
-docker compose -f docker-compose.vault.yml up -d            # сначала Vault
-docker compose -f docker-compose.airflow.yml up -d --build
+./scripts/k8s_up.sh                 # кластер, образ, Vault, Airflow (идемпотентно)
 ./scripts/setup_team_tables.sh
 # запустить mdm_to_be и ai_office_to_be (README, шаг 3), затем:
 ./scripts/check_sandbox.sh
@@ -136,23 +138,28 @@ docker compose -f docker-compose.airflow.yml up -d --build
 
 Правила для изменений:
 
-- Не давать Airflow root-токен Vault и не класть секреты в compose-файлы,
-  DAG-и или метабазу Airflow. Значения — только в `.env` (не коммитится) и в Vault.
+- Не давать Airflow root-токен Vault и не класть секреты в манифесты, values,
+  DAG-и или метабазу Airflow. Значения — только в `.env` (не коммитится), в Secret-ах
+  кластера (их создаёт `k8s_up.sh` из `.env`) и в Vault.
 - Не возвращать secrets backend в конфиг Airflow: доступ к Vault есть только у
-  модуля `vault_db` на воркере команды. Папку команды в Vault задаёт воркер
-  (`VAULT_KV_PREFIX`), а не DAG; права определяет сущность команды в Vault.
+  модуля `vault_db` в поде задачи команды. ServiceAccount и папку команды задаёт
+  политика кластера, а не DAG; права определяет сущность команды в Vault.
 - Не заводить роль, политику или AppRole на команду: роль `airflow-worker` и политики
   `airflow-team`/`airflow-team-admin` общие. Новая команда добавляется во все места из
   раздела README «Добавить команду».
-- Vault и Airflow — отдельные compose-стеки; не сводить их обратно в один файл.
-  В сети `vault-airflow` из стека Airflow только воркеры команд (и `airflow-cli`);
-  IP воркеров — из `WORKERS_CIDR`.
-- Ресурсы минимальные (Mac, 8 ГБ, рядом работает свой MS SQL): у каждого сервиса
-  `deploy.resources.limits`; новые сервисы — тоже с лимитами. Тестовых БД в
-  контейнерах нет: используется свой PostgreSQL на хосте (`host.docker.internal`).
-- Контейнер `vault` в dev-режиме: после его пересоздания (и раз в 30 дней — срок
-  токенов воркеров) выполнить
-  `docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init`.
+- Права создавать поды — только у scheduler (и у `airflow-worker` чарта, который
+  поды задач не получают). DAG processor, webserver и ServiceAccount-ы команд —
+  без прав в Kubernetes. Vault не публиковать на порт компьютера (NodePort,
+  `-p` k3d): под обойдёт NetworkPolicy через `host.docker.internal`. UI Vault —
+  `kubectl port-forward`.
+- Ресурсы минимальные (Mac M1, 8 ГБ, рядом работает свой MS SQL): узел k3d с
+  лимитом 4 ГБ, у каждого пода `resources.limits`; новые поды — тоже с лимитами.
+  Тестовых БД в кластере нет: используется свой PostgreSQL на хосте
+  (`host.docker.internal`, так его видят и поды).
+- Образы в k3d импортируются через `docker save --platform` + `ctr import`
+  (`k3d image import` с хранилищем containerd Docker Desktop тихо ничего не
+  импортирует) — это делает `k8s_up.sh`.
+- Vault в dev-режиме: после перезапуска пода `vault` выполнить `./scripts/k8s_up.sh vault`.
 - В Vault `airflow/` хранятся только эти секреты:
   - `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` — рабочая учётка песочницы,
     её пишет `vault-init`;
@@ -229,14 +236,12 @@ GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/..
    учётные данные БД создаются в Vault на время задачи с коротким сроком жизни и
    автоматически отзываются.
 
-## Открытая задача: разграничение команд при KubernetesExecutor
+## Разграничение команд при KubernetesExecutor (сделано 17.12.2026)
 
 **Контекст.** В prod Airflow 2.10.3 работает на **KubernetesExecutor**: каждая задача
 выполняется в своём поде, его создаёт scheduler; очередь у всех задач `default`
-(проверено 17.12.2026 через REST API prod на DAG-е `etl_occ_sandbox`). Решение из
-[doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) и песочницы рассчитано на
-CeleryExecutor: граница между командами — отдельный воркер команды со своим
-ServiceAccount и своей очередью.
+(проверено 17.12.2026 через REST API prod на DAG-е `etl_occ_sandbox`). Песочница
+переведена на KubernetesExecutor в k3d, Celery удалён.
 
 **Проблема.** При KubernetesExecutor DAG сам задаёт параметры своего пода:
 
@@ -245,49 +250,42 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
     service_account_name="airflow-worker-mdm"))}
 ```
 
-Так DAG команды `ai_office` получает под с ServiceAccount команды `mdm`, входит в Vault
-как `team-mdm` и читает секреты `mdm`. RBAC Kubernetes («поды создаёт только
-платформенная команда») не помогает: под создаёт scheduler от своего имени.
+Так DAG команды `ai_office` получил бы под с ServiceAccount команды `mdm` и секреты
+`mdm`. Под создаёт scheduler от своего имени, поэтому RBAC Kubernetes сам по себе не
+помогает. Второй путь — код DAG-файла при разборе: если разбор идёт в scheduler, у
+которого есть права на поды, код может создать под с чужим ServiceAccount напрямую.
 
-**Что сделать**
+**Что сделано**
 
-1. В [config/airflow_local_settings.py](config/airflow_local_settings.py):
-   - `task_policy`: для DAG-а из `dags/<команда>/` заменять `executor_config` целиком
-     (`pod_override` из кода DAG-а отбрасывается) и задавать ServiceAccount
-     `airflow-worker-<команда>`; для DAG-а вне папок команд — ServiceAccount без
-     сущности в Vault (секретов не получает);
-   - `pod_mutation_hook`: последняя проверка в scheduler после применения
-     `pod_override`: ServiceAccount пода должен соответствовать команде DAG-а, иначе
-     исключение (под не создаётся).
-2. Тест без Kubernetes (`tests/` или шаг `scripts/check_sandbox.sh`): собрать под так же,
-   как KubernetesExecutor (`PodGenerator.construct_pod` с `pod_override` из
-   `executor_config`), применить политику и хук. Проверить, что DAG `ai_office` с
-   `pod_override` на `airflow-worker-mdm` получает свой ServiceAccount или падает, а
-   обычный DAG команды получает `airflow-worker-<команда>`.
-3. Дописать в [doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) (вопрос 1, раздел
-   «Что остаётся на организационной стороне») и [doc/prod_install.md](doc/prod_install.md):
-   - риск `pod_override` и как он закрыт;
-   - выбор для prod: остаться на KubernetesExecutor (политика и хук выше) или перейти на
-     CeleryExecutor / CeleryKubernetesExecutor с воркерами команд;
-   - ServiceAccount-ам команд не давать прав создавать поды (иначе обход через
-     `KubernetesPodOperator` или клиент Kubernetes из кода задачи).
-4. По желанию, отдельно от 1–3: стенд на k3d (или Kubernetes из OrbStack), чтобы
-   показать вход в Vault по настоящему токену ServiceAccount (Kubernetes auth).
+1. [config/airflow_local_settings.py](config/airflow_local_settings.py):
+   - `task_policy` заменяет `executor_config` целиком: ServiceAccount
+     `airflow-worker-<команда>`, метки `airflow-team` и `vault-client`, `VAULT_KV_PREFIX`.
+     У mapped-задач (`.expand()`) у `executor_config` нет сеттера — пишется в
+     `partial_kwargs["executor_config"]`;
+   - `pod_mutation_hook` (scheduler, после применения `pod_override`): команда DAG-а —
+     из метабазы по `dag_id` (`DagModel.fileloc`), ServiceAccount, метка и
+     `VAULT_KV_PREFIX` пода должны ей соответствовать, иначе исключение и под не
+     создаётся. Подам не от KubernetesExecutor ServiceAccount команд запрещены.
+2. Отдельный DAG processor (`dagProcessor.enabled`) со своим ServiceAccount без прав на
+   поды: код DAG-файлов при разборе выполняется там. Права на поды — только у
+   scheduler (и у `airflow-worker` чарта, которого поды задач не получают).
+3. NetworkPolicy в namespace `vault`: к Vault — только поды с `vault-client=true`.
+   Vault не публикуется на порт компьютера: проверено, что под через
+   `host.docker.internal:8200` иначе обходит NetworkPolicy.
+4. Тест [scripts/test_pod_policy.py](scripts/test_pod_policy.py): политика — в DAG
+   processor (DagBag), хук — в scheduler (`PodGenerator.construct_pod` с шаблоном пода
+   и `with_mutation_hook=True`). Запускается из `scripts/check_sandbox.sh` (пункт 5).
+   DAG `ai_office_to_be` проверяет то же вживую (`steal_via_pod_override`,
+   `steal_via_pod_override_mapped`).
+5. [doc/meeting_2026-12-17.md](doc/meeting_2026-12-17.md) и
+   [doc/prod_install.md](doc/prod_install.md) описывают риск, меры и работы DevOps
+   для KubernetesExecutor.
 
-**Ограничения стенда (Mac M1, 8 ГБ, рядом свой MS SQL).** Стенд на Kubernetes занимает
-около 3,5–4 ГБ: узел k3s 0,5–0,8 ГБ, Vault, метабаза, webserver, scheduler и
-0,3–0,4 ГБ на каждый под задачи. Поэтому:
+**Критерии готовности** — выполнены (`check_sandbox.sh`: 34 из 34).
 
-- Celery-стек на это время остановить, два Airflow одновременно не держать;
-- k3d или OrbStack, а не Kubernetes из Docker Desktop;
-- `AIRFLOW__CORE__PARALLELISM=2`, у webserver один gunicorn-воркер;
-- лимиты ресурсов у каждого пода (как `deploy.resources.limits` в compose).
-
-**Критерии готовности**
-
-- Тест из п. 2 проходит, в том числе в `scripts/check_sandbox.sh`.
-- `pod_override` с чужим ServiceAccount не даёт DAG-у секретов другой команды.
-- Материалы встречи и инструкция для DevOps описывают риск, выбор executor-а и меры.
+- `pod_override` с чужим ServiceAccount не даёт DAG-у секретов другой команды
+  (политика заменяет его, хук отклоняет под, если политика не сработала).
+- Тест политики и хука проходит в `scripts/check_sandbox.sh`.
 
 ## Кейс: доступ DAG-а к базе по серверу, базе и учётке (`mdm_reader`)
 
@@ -312,11 +310,11 @@ Airflow нет вообще.
 ```bash
 # 1. База, схема, таблица и учётка (идемпотентно; пароль берётся из .env)
 ./scripts/setup_team_tables.sh
-# 2. Секрет в Vault
-docker compose -f docker-compose.vault.yml up -d --force-recreate vault-init
-# 3. DAG
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags unpause mdm_to_be
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow dags trigger mdm_to_be
+# 2. Секрет в Vault (Job vault-init)
+./scripts/k8s_up.sh vault
+# 3. DAG (CLI — в поде DAG processor)
+kubectl -n airflow exec deploy/airflow-dag-processor -c dag-processor -- airflow dags unpause mdm_to_be
+kubectl -n airflow exec deploy/airflow-dag-processor -c dag-processor -- airflow dags trigger mdm_to_be
 ```
 
 **Ожидаемый результат**
@@ -327,25 +325,25 @@ read_own_table:
   password: ***
   Значение из mdm.mdm_data: Данные команды МДМ (mdm.mdm_data)
 check_isolation:
-  OK: в Vault нет секрета ***/mdm/host.docker.internal/bi_teams/postgres
-  OK: ***/other_team/any/db/user: Vault ответил 403 Forbidden
-  OK: ***/mdm: Vault ответил 403 Forbidden
-  OK: список секретов ***/: 403 Forbidden
+  OK: в Vault нет секрета airflow/mdm/host.docker.internal/bi_teams/postgres
+  OK: airflow/ai_office/host.docker.internal/bi_teams/ai_office_reader: Vault ответил 403 Forbidden
+  OK: airflow/other_team/any/db/user: Vault ответил 403 Forbidden
+  OK: airflow/mdm: Vault ответил 403 Forbidden
+  OK: список секретов airflow/: 403 Forbidden
 ```
-
-(`***` вместо `airflow` — пароль метабазы песочницы тоже `airflow`, Airflow его маскирует.)
 
 **Как это работает**
 
-1. Политика кластера отправляет задачу из `dags/mdm/` в очередь `mdm`.
+1. Политика кластера даёт поду задачи из `dags/mdm/` ServiceAccount
+   `airflow-worker-mdm`, метку `vault-client=true` и `VAULT_KV_PREFIX=mdm`.
 2. Задача вызывает `postgres_hook(server, database, login)`. Модуль входит в Vault
-   по токену ServiceAccount воркера (`/var/run/secrets/kubernetes.io/serviceaccount/token`,
-   роль `airflow-worker`; токен Vault работает только из подсети воркеров), читает
+   по токену ServiceAccount пода (`/var/run/secrets/kubernetes.io/serviceaccount/token`,
+   Kubernetes auth, роль `airflow-worker`), читает
    `airflow/mdm/<server>/<database>/<login>` и отзывает токен. Чтение попадает в
    аудит-лог Vault.
 3. Модуль собирает соединение в памяти и отдаёт `PostgresHook(connection=...)`.
    Пароль регистрируется в маскировщике, в логе он выводится как `***`.
-4. Изоляция: ServiceAccount воркера привязан к сущности `team-mdm` (`team=mdm`),
+4. Изоляция: ServiceAccount `airflow-worker-mdm` привязан к сущности `team-mdm` (`team=mdm`),
    политика `airflow-team` пускает только в `airflow/<team>/*`, то есть в `airflow/mdm/*`;
    учётку без секрета Vault не выдаст; PostgreSQL не пускает `mdm_reader` дальше
    своей таблицы. Вторая команда проверяет это с другой стороны: DAG `ai_office_to_be`.
@@ -371,13 +369,13 @@ check_isolation:
 | Что знает DAG | `conn_id` `pg_bi_mdm` (в соединении — пароль) | сервер, база, учётка: `postgres_hook("host.docker.internal", "bi_teams", "mdm_reader")` |
 | Где пароль | таблица `connection` метабазы Airflow | `airflow/mdm/<сервер>/<база>/<учётка>` в Vault |
 | DAG | `mdm_as_is` (`dags/mdm/as_is.py`) | `mdm_to_be` (`dags/mdm/to_be.py`) |
-| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только код задачи на воркере mdm (сущность `team-mdm`) и администратор секретов `mdm_admin` |
+| Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только код задачи команды mdm (ServiceAccount `airflow-worker-mdm`, сущность `team-mdm`) и администратор секретов `mdm_admin` |
 | Аудит чтения | нет | аудит-лог Vault |
 
-Соединение в метабазе создаётся вручную, его нет в `init`-скриптах. Удалить его:
+Соединение в метабазе создаётся вручную (README, «AS IS: `mdm_as_is`»), его нет в скриптах запуска. Удалить его:
 
 ```bash
-docker compose -f docker-compose.airflow.yml exec airflow-scheduler airflow connections delete pg_bi_mdm
+./scripts/airflow_cli.sh -- airflow connections delete pg_bi_mdm
 ```
 
 **Пока это соединение существует, критерий «в таблице `connection` нет паролей»

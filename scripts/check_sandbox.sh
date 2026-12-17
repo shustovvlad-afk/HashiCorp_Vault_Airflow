@@ -1,83 +1,110 @@
 #!/usr/bin/env bash
-# Проверка критериев готовности из AGENTS.md на запущенной песочнице.
-# Запуск: ./scripts/check_sandbox.sh   (после запуска стеков Vault и Airflow и прогона mdm_to_be и ai_office_to_be)
+# Проверка критериев готовности из AGENTS.md на запущенной песочнице (k3d, KubernetesExecutor).
+# Запуск: ./scripts/check_sandbox.sh   (после scripts/k8s_up.sh и прогона mdm_to_be и ai_office_to_be)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 PASS=0; FAIL=0
-ok()   { echo "  [OK]   $*"; PASS=$((PASS + 1)); }
-bad()  { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
-dc()   { docker compose -f docker-compose.airflow.yml "$@"; }   # стек Airflow
-dv()   { docker compose -f docker-compose.vault.yml "$@"; }     # стек Vault
-sql()  { dc exec -T airflow-db psql -U airflow -tAc "$1"; }
-pyW()  { dc exec -T "$1" python -c "$2" 2>&1; }                 # python на воркере команды
-SA_TOKEN=/var/run/secrets/kubernetes.io/serviceaccount/token
+ok()  { echo "  [OK]   $*"; PASS=$((PASS + 1)); }
+bad() { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
+KA()  { kubectl -n airflow "$@"; }
+KV()  { kubectl -n vault "$@"; }
+IMAGE=vault-airflow-sandbox:2.10.5
 
 set -a; . ./.env; set +a
 MDM_SECRET="mdm/${PG_HOST}/bi_teams/${MDM_PG_USER:-mdm_reader}"
 AI_SECRET="ai_office/${PG_HOST}/bi_teams/${AI_OFFICE_PG_USER:-ai_office_reader}"
 
+# Разовый под «как под задачи»: ServiceAccount, метки и окружение, которые ставит политика
+# кластера. Python-код — из stdin.   task_pod <ServiceAccount> <команда> [vault-client]
+task_pod() {
+  local sa=$1 team=$2 vc=${3:-true} name="check-$RANDOM"
+  # Имя контейнера = имя пода: к нему подключается kubectl run -i.
+  KA run "$name" --rm -i --quiet --restart=Never --image=$IMAGE --image-pull-policy=Never \
+    --labels="airflow-team=$team,vault-client=$vc" --pod-running-timeout=3m --overrides "$(cat <<JSON
+{"spec":{"serviceAccountName":"$sa","containers":[{"name":"$name","image":"$IMAGE",
+  "imagePullPolicy":"Never","stdin":true,"stdinOnce":true,"command":["python","-"],
+  "env":[{"name":"VAULT_ADDR","value":"http://vault.vault.svc:8200"},
+         {"name":"VAULT_KV_MOUNT","value":"airflow"},{"name":"VAULT_AUTH_METHOD","value":"kubernetes"},
+         {"name":"VAULT_AUTH_ROLE","value":"airflow-worker"},{"name":"VAULT_KV_PREFIX","value":"$team"}],
+  "resources":{"limits":{"cpu":"1","memory":"512Mi"}}}]}}
+JSON
+)" 2>&1
+}
+
 echo "1. В метабазе Airflow нет паролей соединений"
-n=$(sql "select count(*) from connection where coalesce(password,'') <> '' or coalesce(extra,'') ilike '%password%'")
+n=$(KA exec deploy/airflow-db -- psql -U airflow -tAc \
+  "select count(*) from connection where coalesce(password,'') <> '' or coalesce(extra,'') ilike '%password%'")
 [[ "$n" == "0" ]] && ok "соединений с паролями: 0" || bad "соединений с паролями: $n"
 
 echo "2. Airflow не зависит от Vault: secrets backend не настроен"
-for svc in airflow-scheduler airflow-webserver airflow-worker-mdm airflow-worker-ai-office; do
-  b=$(dc exec -T "$svc" airflow config get-value secrets backend 2>/dev/null | tr -d '\r')
-  [[ -z "$b" ]] && ok "$svc: secrets backend пуст" || bad "$svc: secrets backend = $b"
+for c in airflow-scheduler:scheduler airflow-dag-processor:dag-processor airflow-webserver:webserver; do
+  b=$(KA exec "deploy/${c%%:*}" -c "${c#*:}" -- airflow config get-value secrets backend 2>/dev/null | tr -d '\r')
+  [[ -z "$b" ]] && ok "${c%%:*}: secrets backend пуст" || bad "${c%%:*}: secrets backend = $b"
 done
 
 echo "3. Каждая команда получает доступ к своей базе и не видит секреты другой"
-# check_team <воркер> <свой секрет> <чужой секрет>
-check_team() {
+check_team() {  # <ServiceAccount> <команда> <свой секрет> <чужой секрет>
   local out
-  out=$(pyW "$1" '
-import hvac, pathlib, logging; logging.disable(logging.CRITICAL)
+  out=$(task_pod "$1" "$2" <<PY
+import hvac, logging, os, pathlib; logging.disable(logging.CRITICAL)
 from vault_db import postgres_hook, SecretNotFound
-team, s, d, l = "'"$2"'".split("/")
+team, s, d, l = "$3".split("/")
 print("own:" + str(postgres_hook(s, d, l).get_first("SELECT 1")[0]))
 try: postgres_hook(s, d, "postgres"); print("unknown:LEAK")
 except SecretNotFound: print("unknown:notfound")
-c = hvac.Client(url="http://vault:8200")
-c.auth.jwt.jwt_login(role="airflow-worker", jwt=pathlib.Path("'"$SA_TOKEN"'").read_text().strip())
-for p in ("'"$3"'", "other_team/h/db/u"):
+c = hvac.Client(url=os.environ["VAULT_ADDR"])
+c.auth.kubernetes.login(role="airflow-worker", jwt=pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text())
+for p in ("$4", "other_team/h/db/u"):
     try: c.secrets.kv.v2.read_secret_version(path=p, mount_point="airflow", raise_on_deleted_version=True); print("other:LEAK " + p)
     except hvac.exceptions.Forbidden: print("other:forbidden " + p)
-')
-  grep -q "own:1" <<<"$out"               && ok "$1: postgres_hook($2) работает"   || bad "$1: своя база недоступна: $out"
-  grep -q "unknown:notfound" <<<"$out"    && ok "$1: незаведённая учётка: секрета нет" || bad "$1: незаведённая учётка: $out"
-  grep -q "other:forbidden $3" <<<"$out"  && ok "$1: чужой секрет airflow/$3: 403"  || bad "$1: чужой секрет доступен: $out"
-  grep -q "other:forbidden other_team" <<<"$out" && ok "$1: чужая папка airflow/other_team: 403" || bad "$1: other_team доступна: $out"
+PY
+)
+  grep -q "own:1" <<<"$out"              && ok "$2: postgres_hook($3) работает"     || bad "$2: своя база недоступна: $out"
+  grep -q "unknown:notfound" <<<"$out"   && ok "$2: незаведённая учётка: секрета нет" || bad "$2: незаведённая учётка: $out"
+  grep -q "other:forbidden $4" <<<"$out" && ok "$2: чужой секрет airflow/$4: 403"    || bad "$2: чужой секрет доступен: $out"
+  grep -q "other:forbidden other_team" <<<"$out" && ok "$2: чужая папка airflow/other_team: 403" || bad "$2: other_team доступна: $out"
 }
-check_team airflow-worker-mdm       "$MDM_SECRET" "$AI_SECRET"
-check_team airflow-worker-ai-office "$AI_SECRET"  "$MDM_SECRET"
+check_team airflow-worker-mdm       mdm       "$MDM_SECRET" "$AI_SECRET"
+check_team airflow-worker-ai-office ai_office "$AI_SECRET"  "$MDM_SECRET"
 
-echo "4. Токен ServiceAccount работает только у воркера своей команды"
-# Украденный токен воркера mdm с адреса вне подсети воркеров (контейнер vault).
-tok=$(dc exec -T airflow-worker-mdm cat "$SA_TOKEN")
-if dv exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault \
-     vault write -field=token auth/jwt/login role=airflow-worker jwt="$tok" >/dev/null 2>&1; then
-  bad "вход с токеном воркера mdm из контейнера vault удался"
-else
-  ok "токен воркера mdm с чужого адреса отклонён"
-fi
-# ServiceAccount, который администратор Vault не привязал к команде: вход есть, прав нет.
-rogue=$(dv run --rm --no-deps -T --entrypoint sh vault-init /vault-init/issue_sa_token.sh airflow-worker-rogue 2>/dev/null)
-out=$(pyW airflow-worker-ai-office '
-import hvac
-c = hvac.Client(url="http://vault:8200"); c.auth.jwt.jwt_login(role="airflow-worker", jwt="'"$rogue"'")
-for p in ("'"$MDM_SECRET"'", "'"$AI_SECRET"'"):
+echo "4. Kubernetes: чужой ServiceAccount не получить"
+for sa in airflow-dag-processor airflow-webserver airflow-worker-mdm airflow-worker-ai-office; do
+  r=$(kubectl auth can-i create pods -n airflow --as="system:serviceaccount:airflow:$sa")
+  [[ "$r" == "no" ]] && ok "$sa не может создавать поды" || bad "$sa может создавать поды"
+done
+out=$(KA exec deploy/airflow-scheduler -c scheduler -- python -c "
+import urllib.request as u
+try: u.urlopen('http://vault.vault.svc:8200/v1/sys/health', timeout=4); print('open')
+except Exception: print('closed')" 2>/dev/null)
+[[ "$out" == *closed* ]] && ok "scheduler не видит Vault по сети (NetworkPolicy)" || bad "scheduler видит Vault"
+# ServiceAccount без сущности команды (airflow-worker из Helm-чарта): вход есть, прав нет.
+out=$(task_pod airflow-worker none <<PY
+import hvac, os, pathlib
+c = hvac.Client(url=os.environ["VAULT_ADDR"])
+c.auth.kubernetes.login(role="airflow-worker", jwt=pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text())
+for p in ("$MDM_SECRET", "$AI_SECRET"):
     try: c.secrets.kv.v2.read_secret_version(path=p, mount_point="airflow", raise_on_deleted_version=True); print("LEAK " + p)
     except hvac.exceptions.Forbidden: print("forbidden")
-')
-[[ $(grep -c '^forbidden$' <<<"$out") == 2 ]] && ok "незарегистрированный ServiceAccount: 403 на секреты обеих команд" \
-  || bad "незарегистрированный ServiceAccount: $out"
+PY
+)
+[[ $(grep -c '^forbidden$' <<<"$out") == 2 ]] && ok "ServiceAccount без команды (airflow-worker): 403 на секреты обеих команд" \
+  || bad "ServiceAccount без команды: $out"
 
-echo "5. Пароль в логах задач замаскирован"
-# check_logs <DAG> <пароль из .env>
-check_logs() {
+echo "5. Политика кластера: executor_config / pod_override не дают чужой ServiceAccount"
+for part in policy:airflow-dag-processor:dag-processor hook:airflow-scheduler:scheduler; do
+  IFS=: read -r mode deploy container <<<"$part"
+  out=$(KA exec -i "deploy/$deploy" -c "$container" -- python - "$mode" < scripts/test_pod_policy.py 2>/dev/null)
+  while IFS= read -r line; do
+    case $line in "OK   "*) ok "$mode: ${line#OK   }" ;; "FAIL "*) bad "$mode: ${line#FAIL }" ;; esac
+  done <<<"$out"
+  [[ -n "$out" ]] || bad "$mode: тест не выполнился"
+done
+
+echo "6. Пароль в логах задач замаскирован"
+check_logs() {  # <DAG> <пароль из .env>
   local logs
-  logs=$(dc exec -T airflow-worker-mdm sh -c "cat /opt/airflow/logs/dag_id=$1/run_id=*/task_id=read_own_table/attempt=*.log 2>/dev/null")
+  logs=$(cat logs/dag_id="$1"/run_id=*/task_id=read_own_table/attempt=*.log 2>/dev/null)
   if [[ -z "$logs" ]]; then
     bad "$1: нет логов read_own_table — запустите DAG $1"
   elif grep -q "password: \*\*\*" <<<"$logs" && ! grep -qF -- "${2:-@@none@@}" <<<"$logs"; then
@@ -89,9 +116,9 @@ check_logs() {
 check_logs mdm_to_be       "${MDM_PG_PASSWORD:-}"
 check_logs ai_office_to_be "${AI_OFFICE_PG_PASSWORD:-}"
 
-echo "6. Обращения к секретам пишутся в аудит Vault"
+echo "7. Обращения к секретам пишутся в аудит Vault"
 for team in mdm ai_office; do
-  n=$(dv exec -T vault sh -c "grep -c '\"path\":\"airflow/data/$team/' /vault/logs/audit.log" 2>/dev/null || echo 0)
+  n=$(KV exec deploy/vault -- sh -c "grep -c '\"path\":\"airflow/data/$team/' /vault/logs/audit.log" 2>/dev/null || echo 0)
   [[ "${n:-0}" -gt 0 ]] && ok "записей об обращениях к секретам $team: $n" || bad "в аудит-логе нет обращений к airflow/data/$team/*"
 done
 

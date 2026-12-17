@@ -15,10 +15,11 @@ DAG знает только сервер, базу и учётку. Пароль
         port       необязательно (по умолчанию 5432)
         conn_type  необязательно (по умолчанию postgres)
 
-Команду (``mdm``) задаёт не DAG, а воркер: переменная окружения ``VAULT_KV_PREFIX``.
-В Vault воркер входит по токену своего ServiceAccount (JWT). Роль Vault и политика
-одни на все команды; команду Vault определяет по ServiceAccount (сущность команды,
-``metadata.team``) и пускает только в ``airflow/<команда>/*``. Если воркер укажет
+Задача выполняется в своём поде (KubernetesExecutor). Команду (``mdm``) задаёт не DAG,
+а политика кластера Airflow: ServiceAccount пода и переменная ``VAULT_KV_PREFIX``.
+В Vault под входит по токену своего ServiceAccount (Kubernetes auth). Роль Vault и
+политика одни на все команды; команду Vault определяет по ServiceAccount (сущность
+команды, ``metadata.team``) и пускает только в ``airflow/<команда>/*``. Если указать
 чужой ``VAULT_KV_PREFIX``, Vault ответит 403. Каждое чтение пишется в аудит Vault.
 
 Пароль регистрируется в маскировщике логов Airflow: ``print(password)`` даст ``***``.
@@ -26,22 +27,22 @@ DAG знает только сервер, базу и учётку. Пароль
 автора DAG-а нельзя. Защита: доступ только к секретам своей команды, аудит чтений
 и регулярная смена паролей (следующий шаг — динамические учётки Vault).
 
-Настройки воркера (переменные окружения):
+Настройки (переменные окружения пода задачи):
 
-* ``VAULT_ADDR`` — адрес Vault (по умолчанию ``http://vault:8200``);
+* ``VAULT_ADDR`` — адрес Vault (по умолчанию ``http://vault.vault.svc:8200``);
 * ``VAULT_CACERT`` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ
   (по умолчанию — системные корневые сертификаты);
 * ``VAULT_KV_MOUNT`` — mount KV v2 (по умолчанию ``airflow``);
 * ``VAULT_KV_PREFIX`` — папка команды в KV (обязательно, например ``mdm``);
-* ``VAULT_AUTH_METHOD`` — ``jwt`` (по умолчанию) или ``kubernetes``;
+* ``VAULT_AUTH_METHOD`` — ``kubernetes`` (по умолчанию) или ``jwt``;
 * ``VAULT_AUTH_ROLE`` — роль в Vault (по умолчанию ``airflow-worker``);
 * ``VAULT_AUTH_MOUNT`` — путь метода входа (по умолчанию ``jwt`` / ``kubernetes``);
 * ``VAULT_SA_TOKEN_FILE`` — токен ServiceAccount
   (по умолчанию ``/var/run/secrets/kubernetes.io/serviceaccount/token``).
 
-``jwt`` — Vault сам проверяет подпись токена (в prod — по ключам кластера,
-``oidc_discovery_url``). ``kubernetes`` — Vault спрашивает API Kubernetes
-(TokenReview), поэтому токен удалённого пода сразу перестаёт работать.
+``kubernetes`` — Vault спрашивает API Kubernetes (TokenReview), поэтому токен удалённого
+пода сразу перестаёт работать. ``jwt`` — Vault сам проверяет подпись токена по ключам
+кластера (``oidc_discovery_url``), если до API кластера Vault не достаёт.
 """
 
 from __future__ import annotations
@@ -111,7 +112,7 @@ def _connection(server: str, database: str, login: str, expected_type: str) -> C
 def _prefix() -> str:
     prefix = os.environ.get("VAULT_KV_PREFIX", "").strip("/")
     if not prefix:
-        raise VaultDbError("на воркере не задан VAULT_KV_PREFIX (папка команды в Vault)")
+        raise VaultDbError("не задан VAULT_KV_PREFIX (папка команды в Vault; ставит политика кластера)")
     return prefix
 
 
@@ -121,7 +122,7 @@ def _read_secret(path: str) -> dict:
 
     mount = os.environ.get("VAULT_KV_MOUNT", "airflow")
     client = hvac.Client(
-        url=os.environ.get("VAULT_ADDR", "http://vault:8200"),
+        url=os.environ.get("VAULT_ADDR", "http://vault.vault.svc:8200"),
         verify=os.environ.get("VAULT_CACERT") or True,
     )
     try:
@@ -144,9 +145,9 @@ def _read_secret(path: str) -> dict:
 
 
 def _login(client) -> None:
-    method = os.environ.get("VAULT_AUTH_METHOD", "jwt").strip().lower()
+    method = os.environ.get("VAULT_AUTH_METHOD", "kubernetes").strip().lower()
     if method not in ("jwt", "kubernetes"):
-        raise VaultDbError(f"VAULT_AUTH_METHOD={method!r}: поддерживаются jwt и kubernetes")
+        raise VaultDbError(f"VAULT_AUTH_METHOD={method!r}: поддерживаются kubernetes и jwt")
     role = os.environ.get("VAULT_AUTH_ROLE", "airflow-worker").strip()
     mount = os.environ.get("VAULT_AUTH_MOUNT", method).strip()
     token = _read_file("VAULT_SA_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token")

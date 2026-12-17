@@ -1,25 +1,23 @@
 #!/bin/sh
 # Первичная настройка Vault для песочницы. Идемпотентна: можно запускать повторно.
-# Выполняется в контейнере vault-init с root-токеном; Airflow этот токен не получает.
+# Выполняется в Job vault-init (namespace vault) с root-токеном; Airflow этот токен не получает.
 #
 # Структура секретов (KV v2, mount airflow):
 #   airflow/<команда>/<сервер>/<база>/<учётка>  →  password [, port, conn_type]
 #
 # Разграничение команд — без отдельной роли и политики на команду:
-#   - одна JWT-роль airflow-worker и одна политика airflow-team на все команды;
-#   - воркер входит по токену своего ServiceAccount (как в Kubernetes);
-#   - ServiceAccount привязан к сущности команды (identity entity, metadata team=<команда>);
+#   - одна роль Kubernetes auth airflow-worker и одна политика airflow-team на все команды;
+#   - под задачи входит по токену своего ServiceAccount (Vault проверяет его через API кластера);
+#   - ServiceAccount команды привязан к сущности команды (identity entity, metadata team=<команда>);
 #   - политика пускает только в airflow/<metadata.team>/*.
 set -eu
 
 log() { echo "[vault-init] $*"; }
 has() { vault "$1" list -format=json 2>/dev/null | grep -q "\"$2/\""; }
 
-# Команды песочницы: <команда>:<ServiceAccount воркера>.
-TEAMS="mdm:airflow-worker-mdm ai_office:airflow-worker-ai-office"
-SA_NAMESPACE=${SA_NAMESPACE:-airflow}
-SA_ISSUER=${SA_ISSUER:-https://kubernetes.sandbox.local}
-export SA_NAMESPACE SA_ISSUER
+# Команды песочницы: <команда>:<ServiceAccount подов её задач в namespace AIRFLOW_NAMESPACE>.
+TEAMS=${TEAMS:-"mdm:airflow-worker-mdm ai_office:airflow-worker-ai-office"}
+AIRFLOW_NAMESPACE=${AIRFLOW_NAMESPACE:-airflow}
 
 until vault status >/dev/null 2>&1; do log "жду Vault..."; sleep 1; done
 
@@ -28,45 +26,29 @@ has audit file || vault audit enable file file_path=/vault/logs/audit.log
 log "аудит включён: /vault/logs/audit.log"
 
 # 2. Движки.
-has secrets airflow    || vault secrets enable -path=airflow -version=2 kv
-has secrets k8s-issuer || vault secrets enable -path=k8s-issuer transit
-has auth jwt           || vault auth enable jwt
-has auth userpass      || vault auth enable userpass
+has secrets airflow   || vault secrets enable -path=airflow -version=2 kv
+has auth kubernetes   || vault auth enable kubernetes
+has auth userpass     || vault auth enable userpass
 
-# 3. Политики: airflow-team (воркеры) и airflow-team-admin (люди) — одни на все команды.
+# 3. Политики: airflow-team (поды задач) и airflow-team-admin (люди) — одни на все команды.
 for p in /vault-init/policies/*.hcl; do
   vault policy write "$(basename "$p" .hcl)" "$p" >/dev/null
 done
 log "политики: $(vault policy list | tr '\n' ' ')"
 
-# 4. Вход воркеров по токену ServiceAccount (JWT auth).
-#    В песочнице токены подписывает transit k8s-issuer (см. issue_sa_token.sh),
-#    в prod — API-сервер Kubernetes (oidc_discovery_url кластера или Kubernetes auth).
-vault read k8s-issuer/keys/sa-signer >/dev/null 2>&1 \
-  || vault write -f k8s-issuer/keys/sa-signer type=rsa-2048 >/dev/null
-# Публичный ключ в JSON-виде (переводы строк уже экранированы как \n).
-pubkey=$(vault read -format=json k8s-issuer/keys/sa-signer \
-  | sed -n 's/.*"public_key": "\(-----BEGIN[^"]*\)".*/\1/p' | tail -n 1)
-printf '{"jwt_validation_pubkeys":["%s"],"bound_issuer":"%s"}' "$pubkey" "$SA_ISSUER" \
-  | vault write auth/jwt/config - >/dev/null
+# 4. Kubernetes auth. Vault работает в том же кластере: адрес API и CA берёт из своего пода,
+#    токены подов проверяет через TokenReview от имени ServiceAccount vault.
+vault write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc >/dev/null
 
-# Одна роль на всех воркеров. Пускает любой ServiceAccount из namespace airflow,
-# но права даёт только сущность команды (шаг 5). Токен работает только из подсети
-# воркеров (WORKERS_CIDR), живёт 15 минут.
-vault write auth/jwt/role/airflow-worker - >/dev/null <<EOF
-{
-  "role_type": "jwt",
-  "bound_audiences": ["vault"],
-  "user_claim": "sub",
-  "bound_claims": {"/kubernetes.io/namespace": "$SA_NAMESPACE"},
-  "claim_mappings": {"/kubernetes.io/serviceaccount/name": "service_account_name"},
-  "token_policies": ["airflow-team"],
-  "token_ttl": "15m",
-  "token_max_ttl": "1h",
-  "token_bound_cidrs": ["$WORKERS_CIDR"]
-}
-EOF
-log "JWT-роль airflow-worker (namespace $SA_NAMESPACE, подсеть $WORKERS_CIDR)"
+# Одна роль на все команды. Пускает любой ServiceAccount из namespace Airflow, но права
+# даёт только сущность команды (шаг 5): у scheduler, webserver и других ServiceAccount
+# сущности нет, они не прочитают ничего. Токен Vault живёт 15 минут.
+vault write auth/kubernetes/role/airflow-worker \
+  bound_service_account_names='*' \
+  bound_service_account_namespaces="$AIRFLOW_NAMESPACE" \
+  alias_name_source=serviceaccount_name \
+  token_policies=airflow-team token_ttl=15m token_max_ttl=1h >/dev/null
+log "роль kubernetes/airflow-worker (namespace $AIRFLOW_NAMESPACE)"
 
 # 5. Сущности команд: кто к какой команде относится. Это единственное, что
 #    заводится в Vault на новую команду (плюс её секреты).
@@ -88,13 +70,8 @@ bind_identity() {
 
 for t in $TEAMS; do
   team=${t%%:*}; sa=${t#*:}
-  # Воркер команды.
-  bind_identity "team-$team" "$team" jwt "system:serviceaccount:$SA_NAMESPACE:$sa"
-  # Песочница: «Kubernetes» монтирует воркеру токен его ServiceAccount.
-  out="/out/$team"
-  sh /vault-init/issue_sa_token.sh "$sa" > "$out/token"
-  chown 50000:0 "$out/token"; chmod 0400 "$out/token"
-  log "токен ServiceAccount $sa → том vault-sa-$team"
+  # Поды задач команды: alias = <namespace>/<ServiceAccount> (alias_name_source=serviceaccount_name).
+  bind_identity "team-$team" "$team" kubernetes "$AIRFLOW_NAMESPACE/$sa"
   # Администратор секретов команды (человек): заводит и меняет только секреты команды.
   vault write "auth/userpass/users/${team}_admin" \
     password="$VAULT_TEAM_ADMIN_PASSWORD" token_policies="airflow-team-admin" token_ttl=1h >/dev/null

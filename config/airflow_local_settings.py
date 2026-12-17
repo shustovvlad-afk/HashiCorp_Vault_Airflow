@@ -1,17 +1,26 @@
-"""Политики кластера Airflow (cluster policies) для разделения команд.
+"""Политики кластера Airflow (cluster policies) для разделения команд при KubernetesExecutor.
 
-DAG-файл должен лежать в ``dags/<команда>/``. Все задачи такого DAG-а
-принудительно отправляются в Celery-очередь своей команды, которую слушает
-только воркер этой команды. Указать в DAG-е другую
-очередь (``queue="..."``) нельзя — политика её перезапишет. Поэтому DAG получает
-через ``vault_db`` только секреты своей команды (``airflow/<команда>/...``).
+Каждая задача выполняется в своём поде. В Vault под входит по токену своего
+ServiceAccount, а Vault по ServiceAccount определяет команду (сущность ``team-<команда>``)
+и пускает только в ``airflow/<команда>/*``. Поэтому всё сводится к одному: под задачи
+DAG-а команды должен получить ServiceAccount именно этой команды.
 
-Воркер команды входит в Vault по токену своего ServiceAccount; роль и политика Vault
-одни на все команды, команду Vault определяет по ServiceAccount. Новая команда
-добавляется в ``TEAMS`` вместе со своим воркером и сущностью в Vault (см. README).
+1. ``dag_policy`` (DAG processor, при разборе): DAG должен лежать в ``dags/<команда>/``;
+   права в UI — только у роли своей команды.
+2. ``task_policy`` (DAG processor, при разборе): ``executor_config`` задачи **заменяется
+   целиком**. ``pod_override`` и ``pod_template_file`` из кода DAG-а отбрасываются, вместо
+   них — ServiceAccount, метки и ``VAULT_KV_PREFIX`` команды. У mapped-задач
+   (``.expand()``) ``executor_config`` без сеттера, его меняем в ``partial_kwargs``.
+3. ``pod_mutation_hook`` (scheduler, последний шаг перед созданием пода): команда DAG-а
+   берётся из метабазы по ``dag_id`` (файл DAG-а), ServiceAccount, метки и
+   ``VAULT_KV_PREFIX`` пода должны ей соответствовать, иначе под не создаётся и задача
+   падает. Поды с ServiceAccount команды не от KubernetesExecutor запрещены.
 
-Права в UI: DAG видят и запускают только пользователи с ролью своей команды
-(роль ``mdm`` создаёт docker/airflow/init.sh).
+Права в Kubernetes: создавать поды может только ServiceAccount scheduler. У DAG processor
+(где выполняется код DAG-файлов при разборе) и у ServiceAccount команд таких прав нет.
+
+Новая команда добавляется в ``TEAMS`` вместе со своим ServiceAccount
+(k8s/airflow/base.yaml) и сущностью в Vault (vault/init.sh), см. README.
 """
 
 from __future__ import annotations
@@ -21,10 +30,19 @@ from pathlib import Path
 from airflow.exceptions import AirflowClusterPolicyViolation
 
 DAGS_ROOT = Path("/opt/airflow/dags")
-TEAMS = frozenset({"mdm", "ai_office"})
+
+# Команда → ServiceAccount подов её задач.
+TEAMS = {
+    "mdm": "airflow-worker-mdm",
+    "ai_office": "airflow-worker-ai-office",
+}
+TEAM_LABEL = "airflow-team"
+VAULT_LABEL = "vault-client"  # NetworkPolicy пускает к Vault только поды с этой меткой
 
 
-def _team_of(fileloc: str) -> str | None:
+def _team_of(fileloc: str | None) -> str | None:
+    if not fileloc:
+        return None
     try:
         rel = Path(fileloc).resolve().relative_to(DAGS_ROOT)
     except ValueError:
@@ -34,6 +52,25 @@ def _team_of(fileloc: str) -> str | None:
     return None
 
 
+def _executor_config(team: str) -> dict:
+    from kubernetes.client import models as k8s
+
+    return {
+        "pod_override": k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(labels={TEAM_LABEL: team, VAULT_LABEL: "true"}),
+            spec=k8s.V1PodSpec(
+                service_account_name=TEAMS[team],
+                containers=[
+                    k8s.V1Container(
+                        name="base",
+                        env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value=team)],
+                    )
+                ],
+            ),
+        )
+    }
+
+
 def dag_policy(dag):
     team = _team_of(dag.fileloc)
     if team is None:
@@ -41,7 +78,71 @@ def dag_policy(dag):
             f"DAG {dag.dag_id} ({dag.fileloc}) должен лежать в папке команды: "
             f"{', '.join(f'dags/{t}/' for t in sorted(TEAMS))}"
         )
-    for task in dag.tasks:
-        task.queue = team
     dag.tags = sorted(set(dag.tags or ()) | {team})
     dag.access_control = {team: {"can_read", "can_edit", "can_delete"}}
+
+
+def task_policy(task):
+    from airflow.models.mappedoperator import MappedOperator
+
+    dag = getattr(task, "dag", None)
+    team = _team_of(dag.fileloc if dag else None)
+    if team is None:
+        raise AirflowClusterPolicyViolation(
+            f"задача {task.task_id}: DAG должен лежать в папке команды"
+        )
+    config = _executor_config(team)
+    if isinstance(task, MappedOperator):
+        task.partial_kwargs["executor_config"] = config
+    else:
+        task.executor_config = config
+
+
+def _team_of_dag_id(dag_id: str | None) -> str | None:
+    if not dag_id:
+        return None
+    from sqlalchemy import select
+
+    from airflow.models.dag import DagModel
+    from airflow.utils.session import create_session
+
+    with create_session() as session:
+        fileloc = session.scalar(select(DagModel.fileloc).where(DagModel.dag_id == dag_id))
+    return _team_of(fileloc)
+
+
+def pod_mutation_hook(pod):
+    from airflow.exceptions import AirflowException
+
+    labels = pod.metadata.labels or {}
+    sa = pod.spec.service_account_name
+
+    if labels.get("kubernetes_executor") != "True":
+        # Под не от KubernetesExecutor (например, KubernetesPodOperator): ServiceAccount
+        # команды и доступ к Vault ему не положены.
+        if sa in TEAMS.values() or labels.get(VAULT_LABEL):
+            raise AirflowException(f"под {pod.metadata.name}: ServiceAccount {sa} запрещён")
+        return
+
+    dag_id = (pod.metadata.annotations or {}).get("dag_id")
+    team = _team_of_dag_id(dag_id)
+    env = {
+        e.name: e.value
+        for c in pod.spec.containers or ()
+        if c.name == "base"
+        for e in (c.env or ())
+    }
+    problems = []
+    if team is None:
+        problems.append("DAG не в папке команды")
+    else:
+        if sa != TEAMS[team]:
+            problems.append(f"ServiceAccount {sa}, а нужен {TEAMS[team]}")
+        if labels.get(TEAM_LABEL) != team:
+            problems.append(f"метка {TEAM_LABEL}={labels.get(TEAM_LABEL)}")
+        if env.get("VAULT_KV_PREFIX") != team:
+            problems.append(f"VAULT_KV_PREFIX={env.get('VAULT_KV_PREFIX')}")
+    if problems:
+        raise AirflowException(
+            f"под задачи DAG-а {dag_id} (команда {team}) отклонён: {'; '.join(problems)}"
+        )

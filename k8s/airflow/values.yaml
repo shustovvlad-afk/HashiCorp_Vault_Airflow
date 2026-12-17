@@ -1,0 +1,130 @@
+# Песочница: values официального Helm-чарта apache-airflow/airflow 1.16.0 (Airflow 2.10.5).
+# Устанавливает scripts/k8s_up.sh:
+#   helm upgrade --install airflow apache-airflow/airflow -n airflow --version 1.16.0 \
+#     -f k8s/airflow/values.yaml --set-file airflowLocalSettings=config/airflow_local_settings.py ...
+#
+# KubernetesExecutor: каждая задача — отдельный под. Airflow о Vault не знает: secrets
+# backend не настроен. Переменные Vault получают только поды задач (workers.env), папку и
+# ServiceAccount команды подставляет политика кластера (config/airflow_local_settings.py).
+# Ресурсы урезаны под ноутбук (8 ГБ, рядом MS SQL).
+
+executor: KubernetesExecutor
+airflowVersion: 2.10.5
+defaultAirflowTag: 2.10.5
+
+images:
+  airflow:
+    repository: vault-airflow-sandbox
+    tag: 2.10.5
+    pullPolicy: Never          # образ импортирует в k3d scripts/k8s_up.sh
+
+# Метабаза — свой Postgres из k8s/airflow/base.yaml; Secret-ы создаёт scripts/k8s_up.sh.
+postgresql: {enabled: false}
+data:
+  metadataSecretName: airflow-metadata
+fernetKeySecretName: airflow-fernet-key
+webserverSecretKeySecretName: airflow-webserver-secret-key
+
+redis: {enabled: false}
+statsd: {enabled: false}
+triggerer: {enabled: false}
+pgbouncer: {enabled: false}
+cleanup: {enabled: false}
+
+migrateDatabaseJob:
+  useHelmHooks: false
+  resources:
+    limits: {cpu: "1", memory: 768Mi}
+createUserJob:
+  useHelmHooks: false
+  resources:
+    limits: {cpu: "1", memory: 768Mi}
+
+# Отдельный DAG processor: код DAG-файлов выполняется при разборе именно здесь, а не в
+# scheduler. У его ServiceAccount нет прав создавать поды, поэтому код DAG-а при разборе
+# не может создать под с ServiceAccount чужой команды. Права на поды есть только у
+# scheduler (их требует KubernetesExecutor).
+dagProcessor:
+  enabled: true
+  logGroomerSidecar: {enabled: false}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 640Mi}
+
+scheduler:
+  replicas: 1
+  logGroomerSidecar: {enabled: false}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 768Mi}
+
+webserver:
+  replicas: 1
+  defaultUser:
+    enabled: true
+    username: admin
+    role: Admin
+    firstName: admin
+    lastName: Sandbox
+    email: admin@example.com
+    # password — из .env (AIRFLOW_ADMIN_PASSWORD), передаёт scripts/k8s_up.sh
+  service:
+    type: NodePort
+    ports:
+      - name: airflow-ui
+        port: 8080
+        targetPort: 8080
+        nodePort: 30080       # http://localhost:8080 (проброшен k3d)
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+# Поды задач (шаблон пода KubernetesExecutor).
+workers:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  # Общие для всех команд настройки vault_db. VAULT_KV_PREFIX и ServiceAccount команды
+  # подставляет политика кластера: DAG их изменить не может.
+  env:
+    - {name: VAULT_ADDR, value: "http://vault.vault.svc:8200"}
+    - {name: VAULT_KV_MOUNT, value: airflow}
+    - {name: VAULT_AUTH_METHOD, value: kubernetes}
+    - {name: VAULT_AUTH_ROLE, value: airflow-worker}
+
+dags:
+  persistence:
+    enabled: true
+    existingClaim: sandbox-dags
+logs:
+  persistence:
+    enabled: true
+    existingClaim: sandbox-logs
+
+config:
+  core:
+    parallelism: 2
+    max_active_tasks_per_dag: 2
+    load_examples: "False"
+    dags_are_paused_at_creation: "True"
+    # Маскирование секретов в логах и UI.
+    hide_sensitive_var_conn_fields: "True"
+    sensitive_var_conn_names: "token,jwt,conn_uri"
+  database:
+    load_default_connections: "False"
+    sql_alchemy_pool_size: 2
+    sql_alchemy_max_overflow: 5
+  scheduler:
+    min_file_process_interval: 60
+    dag_dir_list_interval: 60
+    parsing_processes: 1
+  webserver:
+    workers: 1
+    # Без плановой перезагрузки gunicorn: иначе на время рестарта поднимается второй процесс.
+    worker_refresh_batch_size: 0
+  kubernetes_executor:
+    delete_worker_pods: "True"
+    delete_worker_pods_on_failure: "False"
+    worker_pods_creation_batch_size: 1
+  api:
+    auth_backends: airflow.api.auth.backend.session

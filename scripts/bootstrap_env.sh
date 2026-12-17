@@ -20,6 +20,7 @@ sed -i.bak \
   -e "s|^VAULT_TEST_PG_PASSWORD=.*|VAULT_TEST_PG_PASSWORD=$(rand_hex)|" \
   -e "s|^MDM_PG_PASSWORD=.*|MDM_PG_PASSWORD=$(rand_hex)|" \
   -e "s|^AI_OFFICE_PG_PASSWORD=.*|AI_OFFICE_PG_PASSWORD=$(rand_hex)|" \
+  -e "s|^AIRFLOW_DB_PASSWORD=.*|AIRFLOW_DB_PASSWORD=$(rand_hex)|" \
   .env
 rm -f .env.bak
 echo "Создан .env. Проверьте параметры PG_* — это ваш PostgreSQL."

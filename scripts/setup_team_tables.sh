@@ -19,10 +19,9 @@ set -a; . ./.env; set +a
 : "${AI_OFFICE_PG_PASSWORD:?задайте AI_OFFICE_PG_PASSWORD в .env}"
 export PGPASSWORD="$PG_ADMIN_PASSWORD" MDM_PG_USER MDM_PG_PASSWORD AI_OFFICE_PG_USER AI_OFFICE_PG_PASSWORD
 
-# psql из образа postgres в сети vault-airflow (так же PG_HOST видит Vault):
-# сначала запустите стек Vault (docker-compose.vault.yml).
+# psql из образа postgres; PG_HOST — как его видят поды k3d (host.docker.internal = этот компьютер).
 # Пароли передаются через окружение, а не аргументами командной строки.
-docker run --rm -i --network vault-airflow --add-host host.docker.internal:host-gateway \
+docker run --rm -i --add-host host.docker.internal:host-gateway \
   -e PGPASSWORD -e MDM_PG_USER -e MDM_PG_PASSWORD -e AI_OFFICE_PG_USER -e AI_OFFICE_PG_PASSWORD \
   postgres:16-alpine psql \
   -h "$PG_HOST" -p "${PG_PORT:-5432}" -U "$PG_ADMIN_USER" -d "${PG_DB:-postgres}" \

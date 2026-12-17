@@ -7,7 +7,8 @@
 
 ## Исходные данные
 
-- Airflow 2.10.3, CeleryExecutor, развёрнут в Kubernetes официальным Helm-чартом
+- Airflow 2.10.3, **KubernetesExecutor** (каждая задача — отдельный под, его создаёт
+  scheduler), развёрнут в Kubernetes официальным Helm-чартом
   `apache-airflow/airflow`. Зависимости образа: [bi_prod_requirements.txt](../docker/airflow/bi_prod_requirements.txt).
 - Vault уже установлен и тоже работает в Kubernetes. Его параметры нужно выяснить
   до начала работ, см. шаг 0.
@@ -39,26 +40,28 @@ airflow/<команда>/<сервер>/<база>/<учётка>
 
 Пример: `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`.
 
-Папку команды задаёт не DAG, а воркер: переменная окружения `VAULT_KV_PREFIX`. Воркер
-входит в Vault через Kubernetes auth по токену своего ServiceAccount, токен нужен только
-на время чтения секрета и сразу отзывается.
+Задача выполняется в своём поде. Папку команды задаёт не DAG, а окружение пода
+(`VAULT_KV_PREFIX`; на этапе 2 его ставит политика кластера). Под входит в Vault через
+Kubernetes auth по токену своего ServiceAccount, токен Vault нужен только на время чтения
+секрета и сразу отзывается.
 
 `vault_db` пока умеет только PostgreSQL (`postgres_hook`). Соединения с MS SQL, Oracle,
 ClickHouse и другими системами остаются в Airflow, пока для них не добавлены свои функции.
 
 ## Что будет сделано на этом этапе
 
-Этап 1, общий набор воркеров из Helm-чарта, одна папка команды `mdm`:
+Этап 1, все поды задач с ServiceAccount `airflow-worker` из Helm-чарта, одна папка команды `mdm`:
 
 - пароли к PostgreSQL хранятся в Vault (KV v2), в метабазе Airflow их нет;
-- воркер входит в Vault через Kubernetes auth по своему ServiceAccount,
+- под задачи входит в Vault через Kubernetes auth по своему ServiceAccount,
   без статических токенов в конфигурации;
 - каждое обращение к секрету пишется в аудит-лог Vault;
 - пароли маскируются в логах задач.
 
-Чего этап 1 **не даёт**: разграничения между командами. Общий воркер выполняет DAG-и
-всех команд, поэтому любой DAG может прочитать секреты `airflow/mdm/`. Отдельные
-воркеры, роли и папки для каждой команды — этап 2, см. в конце документа.
+Чего этап 1 **не даёт**: разграничения между командами. Поды задач всех команд получают
+один ServiceAccount, поэтому любой DAG может прочитать секреты `airflow/mdm/`.
+ServiceAccount на команду, политика кластера и отдельный DAG processor — этап 2, см. в
+конце документа.
 
 ## 0. Что выяснить про Vault
 
@@ -68,7 +71,7 @@ ClickHouse и другими системами остаются в Airflow, п�
 | Вопрос | Как узнать | На что влияет |
 |---|---|---|
 | В каком кластере и пространстве имён работает Vault | `kubectl get pods -A -l app.kubernetes.io/name=vault`, `helm list -A` (релиз с чартом vault) | Вариант настройки Kubernetes auth (шаг 1.3) |
-| Адрес Vault для подов Airflow | `kubectl -n <ns-vault> get svc` — обычно `https://vault.<ns-vault>.svc:8200` | `VAULT_ADDR` воркера (шаг 3) |
+| Адрес Vault для подов Airflow | `kubectl -n <ns-vault> get svc` — обычно `https://vault.<ns-vault>.svc:8200` | `VAULT_ADDR` подов задач (шаг 3) |
 | Включён ли TLS и кто выпустил сертификат | `kubectl -n <ns-vault> exec vault-0 -- vault status` (поле `Address`, схема `https`), `openssl s_client -connect <адрес>:8200` | Нужен ли CA-сертификат (`VAULT_CACERT`, шаг 3) |
 | Распечатан ли Vault, есть ли HA | `vault status`: `Sealed false`, `HA Enabled` | Готовность к работе; при `Sealed true` Vault не отвечает |
 | Кто администратор Vault, как получить токен с правами на настройку | Владельцы Vault | Без этого шаг 1 не выполнить |
@@ -76,12 +79,12 @@ ClickHouse и другими системами остаются в Airflow, п�
 | Включён ли Kubernetes auth и для какого кластера | `vault auth list`, `vault read auth/kubernetes/config` | Можно ли переиспользовать или нужен новый путь, например `kubernetes-airflow` |
 | Есть ли хранилище `airflow` и что в нём | `vault secrets list`, `vault kv list airflow/` | Не затереть чужие данные (шаг 1.1) |
 | Включён ли аудит и куда он пишет | `vault audit list -detailed` | Шаг 1.1; лог должен лежать на постоянном томе (PVC) |
-| Пропускают ли NetworkPolicy трафик от подов Airflow к Vault | `kubectl get networkpolicy -n <ns-vault>` и `-n airflow` | Без доступа воркер не войдёт в Vault |
+| Пропускают ли NetworkPolicy трафик от подов Airflow к Vault | `kubectl get networkpolicy -n <ns-vault>` и `-n airflow` | Без доступа под задачи не войдёт в Vault |
 
-Проверка сетевого доступа из пода воркера:
+Проверка сетевого доступа из пода задачи (или временного пода с ServiceAccount `airflow-worker`):
 
 ```bash
-kubectl -n airflow exec -it <под-воркера> -- \
+kubectl -n airflow exec -it <под-задачи> -- \
   python -c "import urllib.request; print(urllib.request.urlopen('https://vault.vault.svc:8200/v1/sys/health').status)"
 ```
 
@@ -112,9 +115,9 @@ Vault перестаёт отвечать на запросы: следите з
 
 Файлы политик — в [vault/policies/](../vault/policies/). Политик две, и они **общие для
 всех команд**: команду Vault подставляет сам из метаданных сущности (identity entity),
-к которой привязан ServiceAccount воркера или учётка человека (шаг 1.5).
+к которой привязан ServiceAccount пода задачи или учётка человека (шаг 1.5).
 
-`airflow-team.hcl` — воркеры Airflow, только чтение секретов своей команды:
+`airflow-team.hcl` — поды задач Airflow, только чтение секретов своей команды:
 
 ```hcl
 path "airflow/data/{{identity.entity.metadata.team}}/*" {
@@ -162,7 +165,7 @@ vault auth enable kubernetes
 
 Если Kubernetes auth уже включён для другого кластера, включите отдельный путь:
 `vault auth enable -path=kubernetes-airflow kubernetes`, и дальше везде пишите
-`auth/kubernetes-airflow/...`, а воркеру задайте `VAULT_AUTH_MOUNT=kubernetes-airflow`.
+`auth/kubernetes-airflow/...`, а подам задач задайте `VAULT_AUTH_MOUNT=kubernetes-airflow` (`workers.env`).
 
 Настройка зависит от того, где работает Vault (шаг 0).
 
@@ -222,11 +225,12 @@ vault write auth/kubernetes/config \
   token_reviewer_jwt="$REVIEWER_JWT"
 ```
 
-### 1.4. Роль воркера
+### 1.4. Роль подов задач
 
 Роль одна на все команды. Она пускает в Vault ServiceAccount-ы из пространства имён
 Airflow, а права определяет сущность команды (шаг 1.5). В Helm-чарте ServiceAccount
-воркеров называется `<релиз>-worker`, то есть `airflow-worker`. Проверьте:
+подов задач (KubernetesExecutor берёт его из шаблона пода) называется `<релиз>-worker`,
+то есть `airflow-worker`. Проверьте:
 
 ```bash
 kubectl -n airflow get sa
@@ -245,12 +249,12 @@ vault write auth/kubernetes/role/airflow-worker \
 ServiceAccount>`, а не UID: привязка к команде переживёт пересоздание ServiceAccount.
 `bound_service_account_names='*'` безопасно: ServiceAccount без сущности команды
 (scheduler, webserver, triggerer) войдёт, но не прочитает ничего. Для дополнительной
-защиты вместо `*` можно перечислить ServiceAccount-ы воркеров команд.
+защиты вместо `*` можно перечислить ServiceAccount-ы подов задач команд.
 
 ### 1.5. Сущность команды
 
 Это единственное, что заводится в Vault на каждую команду (кроме её секретов):
-сущность с `metadata team=<команда>` и alias — ServiceAccount воркера команды.
+сущность с `metadata team=<команда>` и alias — ServiceAccount подов задач команды.
 
 ```bash
 ACC=$(vault read -field=accessor sys/auth/kubernetes)
@@ -260,11 +264,11 @@ vault write identity/entity-alias name=airflow/airflow-worker canonical_id="$ID"
 ```
 
 На этапе 1 alias — общий ServiceAccount `airflow-worker`; на этапе 2 — отдельный
-ServiceAccount воркера команды (`airflow/airflow-worker-mdm`). Администраторы секретов
+ServiceAccount подов задач команды (`airflow/airflow-worker-mdm`). Администраторы секретов
 привязываются так же: сущность `team-mdm-admin` с `metadata team=mdm`, alias — их
 LDAP-группа или OIDC-учётка (или группа Vault с `metadata team=mdm`).
 
-Проверка: под токеном воркера `vault token lookup` показывает `policies [airflow-team
+Проверка: под токеном пода задачи `vault token lookup` показывает `policies [airflow-team
 default]`, `vault kv get airflow/mdm/...` работает, `vault kv get airflow/<другая
 команда>/...` — `403 permission denied`.
 
@@ -299,8 +303,9 @@ docker run --rm <registry>/airflow:<новый-тег> python -c "import hvac, v
 
 ## 3. Helm values
 
-Переменные Vault получают **только воркеры**. Scheduler и webserver в Vault не ходят,
-secrets backend не настраивается.
+Переменные Vault получают **только поды задач** (`workers.env` попадает в шаблон пода
+KubernetesExecutor). Scheduler и webserver в Vault не ходят, secrets backend не
+настраивается.
 
 ```yaml
 images:
@@ -346,7 +351,8 @@ config:
 - `VAULT_AUTH_ROLE` — роль из шага 1.4. Токен ServiceAccount модуль читает сам из
   `/var/run/secrets/kubernetes.io/serviceaccount/token`. Если Kubernetes auth включён по
   другому пути (шаг 1.3), добавьте `VAULT_AUTH_MOUNT`.
-- `VAULT_KV_PREFIX` — папка команды в Vault. Её задаёт воркер, а не DAG. Если указать
+- `VAULT_KV_PREFIX` — папка команды в Vault. Её задаёт окружение пода, а не DAG (на
+  этапе 2 — политика кластера). Если указать
   чужую папку, Vault ответит 403: команду он определяет по ServiceAccount.
 - `VAULT_CACERT` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ. Секрет
   создаётся так: `kubectl -n airflow create secret generic vault-ca --from-file=ca.crt=<файл>`.
@@ -370,10 +376,10 @@ helm upgrade airflow apache-airflow/airflow -n airflow \
 ### Проверка входа в Vault
 
 Заведите в Vault секрет для учётки, которая уже есть в базе (шаг 8), и проверьте из
-пода воркера:
+временного пода с ServiceAccount и окружением пода задачи (или задачей тестового DAG-а):
 
 ```bash
-kubectl -n airflow exec -it <под-воркера> -- python -c "
+kubectl -n airflow exec -it <под-задачи> -- python -c "
 from vault_db import postgres_hook
 print(postgres_hook(server='<сервер>', database='<база>', login='<учётка>').get_first('SELECT current_user'))"
 ```
@@ -455,19 +461,19 @@ DAG вместо `conn_id`:
    `Connections` и `Variables`. Полный доступ — только у роли `Admin`
    платформенной команды.
 
-4. **Kubernetes RBAC.** `kubectl exec` в поды воркеров даёт доступ к токену
-   ServiceAccount и, значит, к секретам в Vault. Оставьте это право только
-   платформенной команде.
+4. **Kubernetes RBAC.** `kubectl exec` в поды задач и создание подов в namespace
+   Airflow дают доступ к токену ServiceAccount и, значит, к секретам в Vault. Оставьте
+   эти права только платформенной команде.
 
 ## 6. Проверка
 
 | Что проверяем | Как |
 |---|---|
 | В метабазе нет паролей PostgreSQL | SQL-запрос из шага 5 не возвращает соединений `postgres` |
-| Пароли берутся из Vault | В аудит-логе Vault есть `airflow/data/mdm/<сервер>/<база>/<учётка>` от роли `mdm` |
+| Пароли берутся из Vault | В аудит-логе Vault есть `airflow/data/mdm/<сервер>/<база>/<учётка>` от роли `airflow-worker` |
 | Пароль маскируется | DAG с `print(postgres_hook(...).connection.password)` выводит `***` |
 | Незаведённую учётку Vault не выдаёт | `postgres_hook` с учёткой без секрета падает с `vault_db.SecretNotFound` |
-| Scheduler и webserver не ходят в Vault | В их подах нет переменных `VAULT_*`, их ServiceAccount не привязаны к роли `mdm` |
+| Scheduler и webserver не ходят в Vault | В их подах нет переменных `VAULT_*`, их ServiceAccount не привязаны к сущности команды |
 | Аудит пишется | `tail /vault/logs/audit.log` на сервере Vault |
 
 ## 7. Откат
@@ -483,7 +489,8 @@ DAG-и после шага 4 берут пароли из Vault, поэтому 
      --conn-port <port> --conn-password '<password>'
    ```
 
-   Команду `airflow connections add` выполнять в поде scheduler.
+   Команду `airflow connections add` выполнять в поде scheduler или в разовом поде с
+   образом Airflow (ей нужно около 400 МБ памяти сверх процесса scheduler).
 2. Вернуть в DAG-ах `conn_id` вместо `postgres_hook(...)`.
 3. Вернуть в values прежний тег образа и удалить переменные `VAULT_*` из
    `workers.env`, выполнить `helm upgrade`.
@@ -503,30 +510,54 @@ vault kv put airflow/mdm/<сервер>/<база>/<учётка> password='<п�
 `<сервер>/<база>/<учётка>`, поля `password` и, если порт не 5432, `port`.
 
 В Airflow ничего менять не нужно: DAG вызывает
-`postgres_hook(server="<сервер>", database="<база>", login="<учётка>")`, и воркер
+`postgres_hook(server="<сервер>", database="<база>", login="<учётка>")`, и под задачи
 читает секрет при каждом вызове. Если та же учётка нужна в другой базе или на другом
 сервере, заводится отдельный секрет. Пароль меняется новой версией секрета
 (`vault kv put` с тем же путём) одновременно со сменой пароля в базе.
 
 ## Этап 2: разделение по командам
 
-Следующие шаги, как в песочнице этого репозитория (см. [README.md](../README.md)):
+Как в песочнице этого репозитория (см. [README.md](../README.md), «Как задача получает
+ServiceAccount команды»). При KubernetesExecutor граница между командами — ServiceAccount
+пода задачи. DAG может сам задать параметры своего пода
+(`executor_config={"pod_override": ...}`), поэтому ServiceAccount команды должна
+выставлять и проверять платформа, а не DAG.
 
-1. **Отдельные воркеры команд.** В Helm-чарте один набор воркеров, поэтому
-   воркеры команд разворачиваются отдельными Deployment-ами со своими
-   ServiceAccount (`airflow-worker-mdm`, `airflow-worker-<команда>`),
-   командой `airflow celery worker -q <команда>` и своим `VAULT_KV_PREFIX`.
-   `VAULT_AUTH_ROLE` у всех один — `airflow-worker`.
-2. **Маршрутизация задач.** Cluster policy
-   [config/airflow_local_settings.py](../config/airflow_local_settings.py)
-   отправляет задачи DAG-ов из `dags/<команда>/` в очередь `<команда>`.
-3. **Vault.** Роль и политики не меняются. На каждую команду — папка
+1. **ServiceAccount на команду.** В namespace Airflow — `airflow-worker-mdm`,
+   `airflow-worker-<команда>`, без Role/RoleBinding (никаких прав в Kubernetes).
+2. **Политика кластера** [config/airflow_local_settings.py](../config/airflow_local_settings.py)
+   (Helm: `airflowLocalSettings`):
+   - `task_policy` по папке DAG-а (`dags/<команда>/`) **заменяет `executor_config`
+     целиком**: ServiceAccount команды, метки `airflow-team`, `vault-client=true`,
+     `VAULT_KV_PREFIX`. У mapped-задач (`.expand()`) — через `partial_kwargs`;
+   - `pod_mutation_hook` в scheduler — последняя проверка перед созданием пода: команда
+     DAG-а берётся из метабазы по `dag_id`, ServiceAccount и `VAULT_KV_PREFIX` пода
+     должны ей соответствовать, иначе под не создаётся.
+   Проверка: [scripts/test_pod_policy.py](../scripts/test_pod_policy.py) (запуск — в его
+   описании).
+3. **Отдельный DAG processor** (`dagProcessor.enabled: true`). Код DAG-файлов
+   выполняется при разборе; если разбор идёт в scheduler, у которого есть права
+   создавать поды, код может создать под с чужим ServiceAccount напрямую. У
+   ServiceAccount DAG processor прав на поды нет. Проверка:
+   `kubectl auth can-i create pods -n airflow --as=system:serviceaccount:airflow:airflow-dag-processor` → `no`.
+4. **NetworkPolicy** в namespace Vault: от подов Airflow пускать к Vault только поды с
+   меткой `vault-client=true`. Vault не публиковать через NodePort / hostPort на узлах
+   кластера Airflow: под может прийти к нему через адрес узла в обход NetworkPolicy.
+5. **Vault.** Роль и политики не меняются. На каждую команду — папка
    `airflow/<команда>/` и сущность `team-<команда>` (`metadata team=<команда>`) с
    alias-ом `airflow/airflow-worker-<команда>` (шаг 1.5). Alias сущности `team-mdm`
    переносится с общего `airflow/airflow-worker` на `airflow/airflow-worker-mdm`, после
-   чего общий набор воркеров из Helm-чарта не читает ничего.
-4. **Доступ к коду DAG-ов.** Кто может положить файл в `dags/<команда>/`, тот получает
+   чего ServiceAccount `airflow-worker` из чарта не читает ничего.
+6. **Kubernetes RBAC для людей.** Кто может создать под с ServiceAccount
+   `airflow-worker-mdm` (kubectl, CI), тот получает секреты mdm. Создание подов и
+   `exec` в namespace Airflow — только платформенная команда.
+7. **Доступ к коду DAG-ов.** Кто может положить файл в `dags/<команда>/`, тот получает
    секреты этой команды. Права на папки DAG-ов (Git, CODEOWNERS, ревью) разделяются
    по командам.
-5. **Ротация паролей.** Регулярная смена паролей в базе и в Vault; дальше — Database
+8. **Ротация паролей.** Регулярная смена паролей в базе и в Vault; дальше — Database
    Secrets Engine (Vault сам меняет пароль или выдаёт временную учётку).
+
+Альтернатива — CeleryExecutor или CeleryKubernetesExecutor с постоянными воркерами
+команд (отдельная очередь и ServiceAccount у каждого воркера): там DAG не управляет
+подом, но нужны постоянно работающие воркеры и смена executor-а в prod. Для текущего
+prod на KubernetesExecutor достаточно пунктов 1–4.
