@@ -557,7 +557,4 @@ ServiceAccount команды»). При KubernetesExecutor граница ме�
 8. **Ротация паролей.** Регулярная смена паролей в базе и в Vault; дальше — Database
    Secrets Engine (Vault сам меняет пароль или выдаёт временную учётку).
 
-Альтернатива — CeleryExecutor или CeleryKubernetesExecutor с постоянными воркерами
-команд (отдельная очередь и ServiceAccount у каждого воркера): там DAG не управляет
-подом, но нужны постоянно работающие воркеры и смена executor-а в prod. Для текущего
-prod на KubernetesExecutor достаточно пунктов 1–4.
+Для prod на KubernetesExecutor достаточно пунктов 1–4.

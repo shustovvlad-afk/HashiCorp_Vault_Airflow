@@ -91,7 +91,7 @@ Airflow: достаточно вывести его в лог через `print(
 Описание, запуск и ограничения — в [README.md](README.md).
 
 **Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Airflow 2.10 на
-**KubernetesExecutor** (как в prod) в кластере k3d, Celery не используется. Airflow о
+**KubernetesExecutor** (как в prod) в кластере k3d. Airflow о
 Vault не знает: secrets backend не настроен, соединений с паролями в Airflow нет. DAG
 знает только сервер, базу и учётку и получает подключение через модуль:
 
@@ -244,7 +244,7 @@ GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/..
 **Контекст.** В prod Airflow 2.10.3 работает на **KubernetesExecutor**: каждая задача
 выполняется в своём поде, его создаёт scheduler; очередь у всех задач `default`
 (проверено 17.12.2026 через REST API prod на DAG-е `etl_occ_sandbox`). Песочница
-переведена на KubernetesExecutor в k3d, Celery удалён.
+работает на KubernetesExecutor в k3d.
 
 **Проблема.** При KubernetesExecutor DAG сам задаёт параметры своего пода:
 
