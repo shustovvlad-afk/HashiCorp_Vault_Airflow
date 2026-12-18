@@ -15,12 +15,13 @@ IMAGE=vault-airflow-sandbox:2.10.5
 K="kubectl --context k3d-$CLUSTER"
 # Постоянный порт API кластера (иначе k3d выбирает случайный при создании). Слушает все
 # адреса компьютера, вход только по клиентскому сертификату из kubeconfig. С другого
-# компьютера: server https://<IP>:6550 в kubeconfig. IP компьютера (K3D_API_SAN, по
-# умолчанию — IP en0) добавляется в сертификат API: без этого нужен tls-server-name:
-# localhost, а его учитывает kubectl, но не Headlamp.
+# компьютера: server https://<имя>.local:6550 или https://<IP>:6550 в kubeconfig. Имя
+# компьютера в локальной сети (<LocalHostName>.local, не меняется при смене IP) и IP en0
+# добавляются в сертификат API (K3D_API_SAN — свой список через пробел): без этого нужен
+# tls-server-name: localhost, а его учитывает kubectl, но не Headlamp.
 # Оба параметра применяются только при создании кластера (k8s_down.sh delete, затем k8s_up.sh).
 API_PORT=${K3D_API_PORT:-6550}
-API_SAN=${K3D_API_SAN:-$(ipconfig getifaddr en0 2>/dev/null || true)}
+API_SAN=${K3D_API_SAN:-"$(scutil --get LocalHostName 2>/dev/null | sed 's/$/.local/') $(ipconfig getifaddr en0 2>/dev/null || true)"}
 
 log() { echo "==> $*"; }
 set -a; . ./.env; set +a
@@ -47,9 +48,11 @@ setup_cluster() {
   if ! k3d cluster list -o json | grep -q "\"name\":\"$CLUSTER\""; then
     log "кластер k3d $CLUSTER"
     mkdir -p logs
+    local san_args=() san
+    for san in $API_SAN; do san_args+=(--k3s-arg "--tls-san=$san@server:0"); done
     # Один узел с лимитом памяти 4 ГБ: все поды песочницы живут в нём.
     k3d cluster create "$CLUSTER" --servers 1 --agents 0 --no-lb --servers-memory 4g \
-      --api-port "0.0.0.0:$API_PORT" ${API_SAN:+--k3s-arg "--tls-san=$API_SAN@server:0"} \
+      --api-port "0.0.0.0:$API_PORT" ${san_args[@]+"${san_args[@]}"} \
       --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=metrics-server@server:0" \
       --k3s-arg "--disable=servicelb@server:0" \
       -p "8080:30080@server:0:direct" \
