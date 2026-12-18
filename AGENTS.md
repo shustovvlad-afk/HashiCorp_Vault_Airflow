@@ -197,7 +197,9 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
   больше не публикуется.
 
 Относительные ссылки на файлы репозитория при публикации заменяются ссылками на
-GitHub (`https://github.com/shustovvlad-afk/HashiCorp_Vault_Airflow/blob/main/...`).
+корпоративный GitLab
+(`https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/...`, папки — `/-/tree/main/...`).
+Там лежит копия этого репозитория, поэтому сначала обновить её, потом страницу.
 
 Работа с сайтом:
 
