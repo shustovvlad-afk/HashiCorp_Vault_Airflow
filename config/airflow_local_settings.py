@@ -5,6 +5,10 @@ ServiceAccount, а Vault по ServiceAccount определяет команду
 и пускает только в ``airflow/<команда>/*``. Поэтому всё сводится к одному: под задачи
 DAG-а команды должен получить ServiceAccount именно этой команды.
 
+Команда — первая папка внутри ``[core] dags_folder``: ``dags/<команда>/...``. Путь берётся
+из конфига Airflow, поэтому файл одинаков для тома с DAG-ами (``/opt/airflow/dags``) и
+для git-sync (``/opt/airflow/dags/repo/dags``).
+
 1. ``dag_policy`` (DAG processor, при разборе): DAG должен лежать в ``dags/<команда>/``;
    права в UI — только у роли своей команды.
 2. ``task_policy`` (DAG processor, при разборе): ``executor_config`` задачи **заменяется
@@ -16,6 +20,13 @@ DAG-а команды должен получить ServiceAccount именно 
    ``VAULT_KV_PREFIX`` пода должны ей соответствовать, иначе под не создаётся и задача
    падает. Поды с ServiceAccount команды не от KubernetesExecutor запрещены.
 
+DAG-и вне папок команд по умолчанию отклоняются. На время переезда существующих DAG-ов
+можно задать всем компонентам Airflow ``AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true`` (Helm:
+``env``): такие DAG-и работают как раньше, с ServiceAccount из шаблона пода, а под с
+ServiceAccount или метками команды для них не создаётся. Ограничение режима: ServiceAccount
+из чарта (``airflow-worker``) вправе создавать поды, поэтому код такого DAG-а может
+создать под с ServiceAccount команды напрямую через API Kubernetes, мимо политики.
+
 Права в Kubernetes: создавать поды может только ServiceAccount scheduler. У DAG processor
 (где выполняется код DAG-файлов при разборе) и у ServiceAccount команд таких прав нет.
 
@@ -25,11 +36,18 @@ DAG-а команды должен получить ServiceAccount именно 
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from airflow.configuration import conf
 from airflow.exceptions import AirflowClusterPolicyViolation
 
-DAGS_ROOT = Path("/opt/airflow/dags")
+DAGS_ROOT = Path(os.path.normpath(conf.get("core", "dags_folder")))
+
+# Переходный режим: не отклонять DAG-и, которые ещё не разложены по папкам команд.
+ALLOW_DAGS_WITHOUT_TEAM = (
+    os.environ.get("AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM", "").strip().lower() == "true"
+)
 
 # Команда → ServiceAccount подов её задач.
 TEAMS = {
@@ -43,8 +61,10 @@ VAULT_LABEL = "vault-client"  # NetworkPolicy пускает к Vault тольк
 def _team_of(fileloc: str | None) -> str | None:
     if not fileloc:
         return None
+    # normpath, а не resolve(): при git-sync папка DAG-ов — симлинк на рабочую копию,
+    # после resolve() путь выходит за DAGS_ROOT.
     try:
-        rel = Path(fileloc).resolve().relative_to(DAGS_ROOT)
+        rel = Path(os.path.normpath(fileloc)).relative_to(DAGS_ROOT)
     except ValueError:
         return None
     if len(rel.parts) > 1 and rel.parts[0] in TEAMS:
@@ -74,6 +94,8 @@ def _executor_config(team: str) -> dict:
 def dag_policy(dag):
     team = _team_of(dag.fileloc)
     if team is None:
+        if ALLOW_DAGS_WITHOUT_TEAM:
+            return
         raise AirflowClusterPolicyViolation(
             f"DAG {dag.dag_id} ({dag.fileloc}) должен лежать в папке команды: "
             f"{', '.join(f'dags/{t}/' for t in sorted(TEAMS))}"
@@ -88,6 +110,8 @@ def task_policy(task):
     dag = getattr(task, "dag", None)
     team = _team_of(dag.fileloc if dag else None)
     if team is None:
+        if ALLOW_DAGS_WITHOUT_TEAM:
+            return  # чужой ServiceAccount в executor_config отклонит pod_mutation_hook
         raise AirflowClusterPolicyViolation(
             f"задача {task.task_id}: DAG должен лежать в папке команды"
         )
@@ -134,7 +158,10 @@ def pod_mutation_hook(pod):
     }
     problems = []
     if team is None:
-        problems.append("DAG не в папке команды")
+        if not ALLOW_DAGS_WITHOUT_TEAM:
+            problems.append("DAG не в папке команды")
+        elif sa in TEAMS.values() or labels.get(VAULT_LABEL) or labels.get(TEAM_LABEL):
+            problems.append(f"DAG без команды просит доступ команды (ServiceAccount {sa})")
     else:
         if sa != TEAMS[team]:
             problems.append(f"ServiceAccount {sa}, а нужен {TEAMS[team]}")

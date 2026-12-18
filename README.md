@@ -85,7 +85,7 @@ ServiceAccount, который не привязан к сущности ком�
 
 | Где | Что |
 |---|---|
-| `dag_policy` (DAG processor) | DAG должен лежать в `dags/<команда>/`; права в UI — у роли команды |
+| `dag_policy` (DAG processor) | DAG должен лежать в `dags/<команда>/` (папка DAG-ов — из `[core] dags_folder`, подходит и для git-sync); права в UI — у роли команды. Переходный режим для prod `AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true` не отклоняет DAG-и без папки команды, в песочнице выключен |
 | `task_policy` (DAG processor) | `executor_config` **заменяется целиком**: ServiceAccount `airflow-worker-<команда>`, метки `airflow-team` и `vault-client`, `VAULT_KV_PREFIX`. `pod_override` из кода DAG-а отбрасывается; у mapped-задач — через `partial_kwargs` |
 | `pod_mutation_hook` (scheduler) | Последний шаг перед созданием пода: команда DAG-а берётся из метабазы по `dag_id`, ServiceAccount, метка и `VAULT_KV_PREFIX` пода должны ей соответствовать, иначе под не создаётся |
 | RBAC Kubernetes | Поды создаёт только scheduler. У DAG processor, webserver и ServiceAccount команд прав на поды нет |

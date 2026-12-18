@@ -533,6 +533,13 @@ ServiceAccount команды»). При KubernetesExecutor граница ме�
    - `pod_mutation_hook` в scheduler — последняя проверка перед созданием пода: команда
      DAG-а берётся из метабазы по `dag_id`, ServiceAccount и `VAULT_KV_PREFIX` пода
      должны ей соответствовать, иначе под не создаётся.
+   Папку DAG-ов политика берёт из `[core] dags_folder`, поэтому подходит и для git-sync
+   (`/opt/airflow/dags/repo/dags`). DAG-и вне `dags/<команда>/` отклоняются. На время
+   переезда можно задать всем компонентам (`env` в values)
+   `AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true`: такие DAG-и работают как раньше под
+   `airflow-worker`. Полной изоляции команд в этом режиме нет: `airflow-worker` вправе
+   создавать поды, после переезда переменную убрать.
+
    Проверка: [scripts/test_pod_policy.py](../scripts/test_pod_policy.py) (запуск — в его
    описании).
 3. **Отдельный DAG processor** (`dagProcessor.enabled: true`). Код DAG-файлов

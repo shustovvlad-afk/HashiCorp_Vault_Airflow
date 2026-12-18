@@ -7,6 +7,9 @@
   # pod_mutation_hook — там, где KubernetesExecutor создаёт поды
   kubectl -n airflow exec -i deploy/airflow-scheduler -c scheduler -- python - hook < scripts/test_pod_policy.py
 
+paths:  команда определяется по пути файла и для тома, и для git-sync; DAG без папки команды
+  отклоняется, а в переходном режиме (AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM) остаётся как был.
+  Выполняется вместе с policy.
 policy: DAG-и разбираются так же, как в DAG processor (DagBag применяет политики), и
   проверяется executor_config задач, которые просят ServiceAccount команды mdm.
 hook:   под собирается так же, как в KubernetesExecutor (PodGenerator.construct_pod: шаблон
@@ -51,6 +54,59 @@ def test_policy() -> None:
     for dag_id, sa_expected in (("mdm_to_be", "airflow-worker-mdm"), ("ai_office_to_be", "airflow-worker-ai-office")):
         sas = {sa_of(t.executor_config) for t in bag.get_dag(dag_id).tasks}
         check(sas == {sa_expected}, f"все задачи {dag_id}: ServiceAccount {sas}")
+
+
+def test_paths() -> None:
+    import tempfile
+    from pathlib import Path
+
+    # Сначала Airflow: он сам импортирует airflow_local_settings и регистрирует политики.
+    from airflow.models.dagbag import DagBag
+
+    import airflow_local_settings as s
+
+    root, allow = s.DAGS_ROOT, s.ALLOW_DAGS_WITHOUT_TEAM
+    try:
+        for dags in ("/opt/airflow/dags", "/opt/airflow/dags/repo/dags"):
+            s.DAGS_ROOT = Path(dags)
+            cases = {
+                "mdm/a.py": "mdm", "ai_office/sub/a.py": "ai_office", "a.py": None, "DE/a.py": None,
+                "mdm/../ai_office/a.py": "ai_office", "../mdm/a.py": None,
+            }
+            got = {f: s._team_of(f"{dags}/{f}") for f in cases}
+            check(got == cases, f"команда по пути в {dags}: {got}")
+
+        # Раскладка git-sync: repo — симлинк на рабочую копию.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp, ".worktrees", "abc", "dags")
+            (work / "mdm").mkdir(parents=True)
+            Path(tmp, "repo").symlink_to(work.parent)
+            code = (
+                "from datetime import datetime\n"
+                "from airflow import DAG\n"
+                "from airflow.operators.empty import EmptyOperator\n"
+                "with DAG('{}', start_date=datetime(2026, 1, 1), schedule=None):\n"
+                "    EmptyOperator(task_id='t', executor_config={{'mark': 1}})\n"
+            )
+            (work / "mdm" / "a.py").write_text(code.format("tp_team"))
+            (work / "b.py").write_text(code.format("tp_flat"))
+            s.DAGS_ROOT = Path(tmp, "repo", "dags")
+            for mode in (False, True):
+                s.ALLOW_DAGS_WITHOUT_TEAM = mode
+                bag = DagBag(dag_folder=str(s.DAGS_ROOT), include_examples=False)
+                name = "переходный режим" if mode else "строгий режим"
+                team = bag.dags.get("tp_team")
+                sa = sa_of(team.get_task("t").executor_config) if team else None
+                check(sa == "airflow-worker-mdm", f"git-sync, {name}: DAG из dags/mdm/ получает {sa}")
+                flat = bag.dags.get("tp_flat")
+                if mode:
+                    check(flat is not None and flat.get_task("t").executor_config == {"mark": 1},
+                          f"git-sync, {name}: DAG без папки команды загружен без изменений")
+                else:
+                    check(flat is None and len(bag.import_errors) == 1,
+                          f"git-sync, {name}: DAG без папки команды отклонён")
+    finally:
+        s.DAGS_ROOT, s.ALLOW_DAGS_WITHOUT_TEAM = root, allow
 
 
 def test_hook() -> None:
@@ -101,9 +157,34 @@ def test_hook() -> None:
             rejected = True
         check(rejected == must_fail, f"{text}: {result}")
 
-    # Под не от KubernetesExecutor (KubernetesPodOperator) с ServiceAccount команды.
     import airflow_local_settings as s
 
+    # DAG без папки команды (такого dag_id в метабазе нет): строгий и переходный режимы.
+    allow = s.ALLOW_DAGS_WITHOUT_TEAM
+    label_only = k8s.V1Pod(metadata=k8s.V1ObjectMeta(labels={"vault-client": "true"}))
+    mdm = override("airflow-worker-mdm", "mdm", "mdm")
+    try:
+        for mode, dag_id, pod_override, must_fail, text in (
+            (False, "dag_without_team", None, True, "строгий режим, DAG без команды"),
+            (True, "dag_without_team", None, False, "переходный режим, DAG без команды"),
+            (True, "dag_without_team", mdm, True,
+             "переходный режим, DAG без команды просит airflow-worker-mdm"),
+            (True, "dag_without_team", label_only, True,
+             "переходный режим, DAG без команды просит метку vault-client"),
+            (True, "ai_office_to_be", mdm, True,
+             "переходный режим, ai_office просит airflow-worker-mdm"),
+        ):
+            s.ALLOW_DAGS_WITHOUT_TEAM = mode
+            try:
+                pod = build(dag_id, pod_override)
+                rejected, result = False, f"под создаётся, ServiceAccount {pod.spec.service_account_name}"
+            except PodMutationHookException as e:
+                rejected, result = True, f"отклонён: {e.__cause__}"
+            check(rejected == must_fail, f"{text}: {result}")
+    finally:
+        s.ALLOW_DAGS_WITHOUT_TEAM = allow
+
+    # Под не от KubernetesExecutor (KubernetesPodOperator) с ServiceAccount команды.
     pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="kpo", labels={}),
                     spec=k8s.V1PodSpec(service_account_name="airflow-worker-mdm", containers=[]))
     try:
@@ -117,5 +198,6 @@ if __name__ == "__main__":
     import logging
 
     logging.disable(logging.WARNING)
-    {"policy": test_policy, "hook": test_hook}[sys.argv[1]]()
+    for test in {"policy": (test_paths, test_policy), "hook": (test_hook,)}[sys.argv[1]]:
+        test()
     sys.exit(1 if failed else 0)

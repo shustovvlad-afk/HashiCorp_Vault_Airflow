@@ -265,6 +265,10 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
      `airflow-worker-<команда>`, метки `airflow-team` и `vault-client`, `VAULT_KV_PREFIX`.
      У mapped-задач (`.expand()`) у `executor_config` нет сеттера — пишется в
      `partial_kwargs["executor_config"]`;
+   - папка DAG-ов — из `[core] dags_folder` (и том, и git-sync); путь не разворачивать
+     через `resolve()`: при git-sync это симлинк. DAG-и без папки команды отклоняются;
+     `AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true` — переходный режим для prod, в песочнице
+     не включать;
    - `pod_mutation_hook` (scheduler, после применения `pod_override`): команда DAG-а —
      из метабазы по `dag_id` (`DagModel.fileloc`), ServiceAccount, метка и
      `VAULT_KV_PREFIX` пода должны ей соответствовать, иначе исключение и под не
