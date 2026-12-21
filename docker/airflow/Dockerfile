@@ -1,5 +1,12 @@
 FROM apache/airflow:2.10.5-python3.11
 
+# Только для песочницы: mc, чтобы смотреть файлы в поде (af dag → mc). В prod не нужен.
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mc \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+USER airflow
+
 # Зависимости — в docker/airflow/requirements.txt. apache-airflow закреплён на версии
 # базового образа, чтобы pip его не обновил; остальные версии берутся из constraints.
 COPY --chown=airflow:root docker/airflow/requirements.txt /requirements.txt
