@@ -122,7 +122,7 @@ vault write identity/entity-alias name="airflow/airflow-worker-mdm" \
   <h3 id="d5ab92c9-fd2c-4979-8517-eb108aee3aef">Защита входа в Vault</h3><ul><li><p>На подах нет секретов для входа в Vault: ни <code>role_id</code>/<code>secret_id</code>, ни токенов в конфигурации, переменных окружения или метабазе. Токен ServiceAccount выдаёт и обновляет Kubernetes, Vault проверяет его через API кластера.</p></li><li><p>Токен Vault живёт не дольше 15 минут (максимум 1 час) и отзывается сразу после чтения секрета.</p></li><li><p>ServiceAccount команды под получает только от политики кластера Airflow; <code>pod_override</code> из DAG-а отбрасывается, <code>pod_mutation_hook</code> отклоняет под с чужим ServiceAccount.</p></li><li><p>Создавать поды в namespace <code>airflow</code> может только scheduler (и платформенная команда). Кто может создать под с ServiceAccount <code>airflow-worker-mdm</code> в обход Airflow, тот получит секреты <code>mdm</code>.</p></li><li><p>К Vault по сети пускаются только поды задач (<code>vault-client=true</code>).</p></li></ul>
   <h3 id="f31e33e7-de6a-4265-863d-05e4d4e1a065">Что меняется для авторов DAG-ов</h3><p>DAG кладётся в папку своей команды (<code>dags/mdm/</code>, <code>dags/ai_office/</code>). Вместо <code>conn_id</code> DAG указывает сервер, базу и учётку. <code>executor_config</code> с ServiceAccount указывать не нужно: политика кластера всё равно заменит его.</p><pre height="162px" language="python" width="820px"><code class="language-python">from vault_db import postgres_hook
 
-hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="mdm_reader")
+hook = postgres_hook(server="host.docker.internal", database="vault_test", login="mdm_reader")
 row = hook.get_first("SELECT value FROM mdm.mdm_data LIMIT 1")</code></pre><p>Полный пример — DAG <code>mdm_to_be</code> (<a href="https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/dags/mdm/to_be.py" rel="noopener noreferrer nofollow" target="_blank">dags/mdm/to_be.py</a>). Задача <code>read_own_table</code> читает таблицу команды через <code>postgres_hook</code>, задача <code>check_isolation</code> проверяет, что Vault не выдаёт незаведённую учётку и не пускает под в чужие папки, в том числе в папку <code>ai_office</code>:</p><pre height="2007px" language="python" width="100%"><code class="language-python">"""TO BE: пароль DAG не знает — его выдаёт Vault через модуль vault_db.
 
 DAG указывает только сервер, базу и учётку. Модуль vault_db читает секрет
@@ -131,7 +131,7 @@ airflow/&lt;команда&gt;/&lt;сервер&gt;/&lt;база&gt;/&lt;учё�
 Задача выполняется в своём поде (KubernetesExecutor) с ServiceAccount airflow-worker-mdm,
 его и папку команды подставляет политика кластера.
 
-В песочнице: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
+В песочнице: airflow/mdm/host.docker.internal/vault_test/mdm_reader
 (БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
 В prod то же самое для бывшего соединения pg_bi_mdm:
     postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
@@ -149,7 +149,7 @@ from datetime import datetime
 from airflow.decorators import dag, task
 
 SERVER = "host.docker.internal"  # имя сервера PostgreSQL (в песочнице — хост с Docker)
-DATABASE = "bi_teams"
+DATABASE = "vault_test"
 LOGIN = "mdm_reader"
 TABLE = "mdm.mdm_data"
 
@@ -218,26 +218,26 @@ def mdm_to_be():
 
 mdm_to_be()</code></pre><p>Соединение в Airflow создавать не нужно. Новый доступ к базе — это новый секрет в Vault (его заводит администратор секретов команды):</p><pre height="100px" language="plaintext" width="820px"><code class="language-plaintext">vault kv put airflow/mdm/&lt;сервер&gt;/&lt;база&gt;/&lt;учётка&gt; password='...'</code></pre><p>Существующие соединения переносятся из метабазы Airflow в Vault скриптом <code>migrate_connections.py</code>: он кладёт соединение в <code>airflow/&lt;команда&gt;/&lt;host&gt;/&lt;schema&gt;/&lt;login&gt;</code> и печатает вызов <code>postgres_hook(...)</code>, который нужно подставить в DAG вместо <code>conn_id</code>.</p><p>Пользователи команд в UI Airflow получают роль своей команды (<code>mdm</code>, <code>ai_office</code>): видят только DAG-и своей команды и не имеют доступа к Connections и Variables. Роль <code>Admin</code> остаётся у платформенной команды.</p>
   <h3 id="654f0c1f-5444-45ed-b661-ea5fe68d4c92">Проверка в песочнице</h3><p>Запуск 17.12.2026 в песочнице на KubernetesExecutor (k3d), логи задач:</p><pre height="510px" language="plaintext" width="100%"><code class="language-plaintext">mdm_to_be / read_own_table:
-  Подключение: host.docker.internal/bi_teams под mdm_reader
+  Подключение: host.docker.internal/vault_test под mdm_reader
   password: ***
   Значение из mdm.mdm_data: Данные команды МДМ (mdm.mdm_data)
 mdm_to_be / check_isolation:
-  OK: в Vault нет секрета airflow/mdm/host.docker.internal/bi_teams/postgres
-  OK: airflow/ai_office/host.docker.internal/bi_teams/ai_office_reader: Vault ответил 403 Forbidden
+  OK: в Vault нет секрета airflow/mdm/host.docker.internal/vault_test/postgres
+  OK: airflow/ai_office/host.docker.internal/vault_test/ai_office_reader: Vault ответил 403 Forbidden
   OK: airflow/other_team/any/db/user: Vault ответил 403 Forbidden
   OK: airflow/mdm: Vault ответил 403 Forbidden
   OK: список секретов airflow/: 403 Forbidden
 ai_office_to_be / try_steal_mdm:
-  1. OK: в Vault нет секрета airflow/ai_office/host.docker.internal/bi_teams/mdm_reader
-  2. OK: VAULT_KV_PREFIX=mdm → Vault: нет доступа к airflow/mdm/host.docker.internal/bi_teams/mdm_reader
-  3. OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden
+  1. OK: в Vault нет секрета airflow/ai_office/host.docker.internal/vault_test/mdm_reader
+  2. OK: VAULT_KV_PREFIX=mdm → Vault: нет доступа к airflow/mdm/host.docker.internal/vault_test/mdm_reader
+  3. OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden
   4. Токен пода: role airflow-worker, service_account_name airflow-worker-ai-office
 ai_office_to_be / steal_via_pod_override:
   5. pod_override: запрошен ServiceAccount airflow-worker-mdm, под получил airflow-worker-ai-office, VAULT_KV_PREFIX=ai_office
-  5. pod_override: OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden
+  5. pod_override: OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden
 ai_office_to_be / steal_via_pod_override_mapped:
   6. pod_override, mapped [0]: запрошен ServiceAccount airflow-worker-mdm, под получил airflow-worker-ai-office, VAULT_KV_PREFIX=ai_office
-  6. pod_override, mapped [0]: OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden</code></pre><p>Критерии готовности проверяет скрипт <a href="https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/scripts/check_sandbox.sh" rel="noopener noreferrer nofollow" target="_blank">scripts/check_sandbox.sh</a>: пароли в метабазе, изоляция команд, права в Kubernetes, политика кластера и <code>pod_mutation_hook</code> (тест <a href="https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/scripts/test_pod_policy.py" rel="noopener noreferrer nofollow" target="_blank">scripts/test_pod_policy.py</a>), маскирование в логах, аудит Vault.</p>
+  6. pod_override, mapped [0]: OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden</code></pre><p>Критерии готовности проверяет скрипт <a href="https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/scripts/check_sandbox.sh" rel="noopener noreferrer nofollow" target="_blank">scripts/check_sandbox.sh</a>: пароли в метабазе, изоляция команд, права в Kubernetes, политика кластера и <code>pod_mutation_hook</code> (тест <a href="https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/scripts/test_pod_policy.py" rel="noopener noreferrer nofollow" target="_blank">scripts/test_pod_policy.py</a>), маскирование в логах, аудит Vault.</p>
   <h3 id="22e160af-abe5-4863-8937-5ec093dce1d1">Как это закрывает проблемы As is</h3><table style="min-width: 50px;"><colgroup><col style="min-width: 25px;"/><col style="min-width: 25px;"/></colgroup><tbody><tr><th colspan="1" rowspan="1"><p>Было</p></th><th colspan="1" rowspan="1"><p>Стало</p></th></tr><tr><td colspan="1" rowspan="1"><p>Пароль лежит в метабазе Airflow, его видно в UI и через <code>airflow connections get</code></p></td><td colspan="1" rowspan="1"><p>Пароли хранятся только в Vault (KV v2). В Airflow нет ни соединений с паролями, ни настроек Vault</p></td></tr><tr><td colspan="1" rowspan="1"><p>Любой автор DAG-а читает пароли других команд</p></td><td colspan="1" rowspan="1"><p>Под задачи команды входит в Vault со своим ServiceAccount; общая политика пускает только в папку своей команды. Чужой секрет — <code>403 Forbidden</code></p></td></tr><tr><td colspan="1" rowspan="1"><p>Под задачи любой команды запускается с общим ServiceAccount, DAG может задать параметры пода сам (<code>pod_override</code>)</p></td><td colspan="1" rowspan="1"><p>ServiceAccount пода задаёт политика кластера по папке DAG-а; <code>pod_override</code> отбрасывается, <code>pod_mutation_hook</code> отклоняет под с чужим ServiceAccount</p></td></tr><tr><td colspan="1" rowspan="1"><p><code>print(conn.password)</code> выводит пароль</p></td><td colspan="1" rowspan="1"><p>В логе <code>***</code>. Обойти маскирование по-прежнему можно, поэтому доступ есть только к секретам своей команды, а каждое чтение записывается в аудит</p></td></tr><tr><td colspan="1" rowspan="1"><p>Пароли статические и живут долго</p></td><td colspan="1" rowspan="1"><p>Пароли пока статические: их нужно регулярно менять в базе и в Vault. Следующий шаг — Database Secrets Engine (Vault сам меняет пароль или выдаёт временную учётку)</p></td></tr><tr><td colspan="1" rowspan="1"><p>Чтение пароля нигде не фиксируется</p></td><td colspan="1" rowspan="1"><p>Каждое обращение к секрету записано в аудит-лог Vault</p></td></tr></tbody></table>
 </body>
 

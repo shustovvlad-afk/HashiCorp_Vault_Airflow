@@ -87,8 +87,8 @@ put_secret() {  # <путь> <пароль> <порт>
     log "ВНИМАНИЕ: пароль пуст — секрет $1 не записан"
   fi
 }
-put_secret "airflow/mdm/${PG_HOST}/bi_teams/${MDM_PG_USER}" "${MDM_PG_PASSWORD:-}" "$PG_PORT"
-put_secret "airflow/ai_office/${PG_HOST}/bi_teams/${AI_OFFICE_PG_USER}" "${AI_OFFICE_PG_PASSWORD:-}" "$PG_PORT"
+put_secret "airflow/mdm/${PG_HOST}/vault_test/${MDM_PG_USER}" "${MDM_PG_PASSWORD:-}" "$PG_PORT"
+put_secret "airflow/ai_office/${PG_HOST}/vault_test/${AI_OFFICE_PG_USER}" "${AI_OFFICE_PG_PASSWORD:-}" "$PG_PORT"
 # Пример структуры: svc_ddaa_owner в bi_datamart_prod_01 на CLSBINDB02 (пароль придуманный).
 put_secret "airflow/mdm/${DATAMART_PG_HOST}/${DATAMART_PG_DB}/${DATAMART_PG_USER}" \
   "${DATAMART_PG_PASSWORD:-}" "$DATAMART_PG_PORT"

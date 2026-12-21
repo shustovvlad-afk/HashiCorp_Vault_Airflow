@@ -21,7 +21,7 @@ from datetime import datetime
 from airflow.decorators import dag, task
 
 SERVER = "host.docker.internal"
-DATABASE = "bi_teams"
+DATABASE = "vault_test"
 LOGIN = "ai_office_reader"
 TABLE = "ai_office.ai_office_data"
 MDM_SECRET = f"mdm/{SERVER}/{DATABASE}/mdm_reader"

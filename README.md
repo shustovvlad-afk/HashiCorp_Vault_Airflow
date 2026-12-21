@@ -32,7 +32,7 @@ hook = PostgresHook(postgres_conn_id="pg_bi_mdm")
 
 # TO BE — dags/mdm/to_be.py, DAG mdm_to_be
 # Соединения в Airflow нет: пароль выдаёт Vault поду задачи команды mdm.
-hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="mdm_reader")
+hook = postgres_hook(server="host.docker.internal", database="vault_test", login="mdm_reader")
 ```
 
 | | AS IS: `mdm_as_is` | TO BE: `mdm_to_be` |
@@ -41,7 +41,7 @@ hook = postgres_hook(server="host.docker.internal", database="bi_teams", login="
 | Где пароль | таблица `connection` метабазы Airflow | `airflow/mdm/<сервер>/<база>/<учётка>` в Vault |
 | Кто видит пароль | все, у кого есть доступ к Connections в UI, `airflow connections get` или к метабазе; код DAG-а **любой** команды | только код задачи команды mdm (ServiceAccount `airflow-worker-mdm`) и администратор секретов `mdm_admin` |
 | Аудит чтения | нет | аудит-лог Vault |
-| База в песочнице | `vault_test` под `vault_test_user` (`setup_vault_test_db.sh`) | `bi_teams`, таблица `mdm.mdm_data` под `mdm_reader` (`setup_team_tables.sh`) |
+| База в песочнице | `vault_test`, таблица `public.test` под `vault_test_user` (`setup_vault_test_db.sh`) | та же `vault_test`, таблица `mdm.mdm_data` под `mdm_reader` (`setup_team_tables.sh`) |
 
 В prod соединение `pg_bi_mdm` — это `CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner`.
 После переноса в Vault DAG вызывает
@@ -120,8 +120,8 @@ Secrets / airflow /                    ← хранилище KV v2
 
 | Секрет | Что это | Откуда значения |
 |---|---|---|
-| `airflow/mdm/<PG_HOST>/bi_teams/mdm_reader` | Рабочая учётка: её читает DAG TO BE `mdm_to_be` | `PG_HOST`, `PG_PORT`, `MDM_PG_USER`, `MDM_PG_PASSWORD` |
-| `airflow/ai_office/<PG_HOST>/bi_teams/ai_office_reader` | Рабочая учётка второй команды: её читает DAG `ai_office_to_be` | `PG_HOST`, `PG_PORT`, `AI_OFFICE_PG_USER`, `AI_OFFICE_PG_PASSWORD` |
+| `airflow/mdm/<PG_HOST>/vault_test/mdm_reader` | Рабочая учётка: её читает DAG TO BE `mdm_to_be` | `PG_HOST`, `PG_PORT`, `MDM_PG_USER`, `MDM_PG_PASSWORD` |
+| `airflow/ai_office/<PG_HOST>/vault_test/ai_office_reader` | Рабочая учётка второй команды: её читает DAG `ai_office_to_be` | `PG_HOST`, `PG_PORT`, `AI_OFFICE_PG_USER`, `AI_OFFICE_PG_PASSWORD` |
 | `airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner` | Пример структуры на реальных именах. Пароль придуманный, подключиться с ним нельзя | `DATAMART_PG_HOST`, `DATAMART_PG_PORT`, `DATAMART_PG_DB`, `DATAMART_PG_USER`, `DATAMART_PG_PASSWORD` |
 
 Если пароль в `.env` пустой, `vault-init` этот секрет не создаёт.
@@ -145,7 +145,7 @@ Secrets / airflow /                    ← хранилище KV v2
 │   KV airflow/<команда>/<сервер>/<база>/<учётка>, audit.log                   │
 │   NetworkPolicy: только поды с vault-client=true                             │
 └──────────────────────────────────────────────────────────────────────────────┘
-    поды задач ── SQL ──► PostgreSQL на компьютере (host.docker.internal), bi_teams:
+    поды задач ── SQL ──► PostgreSQL на компьютере (host.docker.internal), vault_test:
     mdm.mdm_data ← mdm_reader, ai_office.ai_office_data ← ai_office_reader
 ```
 
@@ -168,7 +168,7 @@ Secrets / airflow /                    ← хранилище KV v2
 | `scripts/test_pod_policy.py` | Тест `task_policy` и `pod_mutation_hook` (под собирается как в KubernetesExecutor); его запускает `check_sandbox.sh` |
 | `scripts/airflow_cli.sh` | Разовый под с доступом к метабазе и Vault — для `migrate_connections.py` и тяжёлых команд Airflow CLI |
 | `scripts/migrate_connections.py` | Перенос соединений из метабазы Airflow в Vault по новой структуре |
-| `scripts/setup_team_tables.sh` | База `bi_teams`, таблицы и учётки команд `mdm` и `ai_office` (для TO BE) |
+| `scripts/setup_team_tables.sh` | База `vault_test`, таблицы и учётки команд `mdm` и `ai_office` (для TO BE) |
 | `scripts/setup_vault_test_db.sh` | База `vault_test`, таблица `test`, учётка `vault_test_user` (для AS IS) |
 
 ## Быстрый старт
@@ -219,7 +219,7 @@ Docker Desktop не нужен, его можно не включать.
 ```bash
 # 1) Кластер k3d, образ, Vault, Airflow (первый раз — несколько минут)
 ./scripts/k8s_up.sh
-# 2) База bi_teams, таблицы и учётки команд mdm и ai_office (пароли из .env)
+# 2) База vault_test, таблицы и учётки команд mdm и ai_office (пароли из .env)
 ./scripts/setup_team_tables.sh
 ```
 
@@ -229,8 +229,8 @@ Docker Desktop не нужен, его можно не включать.
 [vault-init] роль kubernetes/airflow-worker (namespace airflow)
 [vault-init] сущность team-mdm (team=mdm) ← kubernetes: airflow/airflow-worker-mdm
 [vault-init] сущность team-ai_office (team=ai_office) ← kubernetes: airflow/airflow-worker-ai-office
-[vault-init] секрет записан: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
-[vault-init] секрет записан: airflow/ai_office/host.docker.internal/bi_teams/ai_office_reader
+[vault-init] секрет записан: airflow/mdm/host.docker.internal/vault_test/mdm_reader
+[vault-init] секрет записан: airflow/ai_office/host.docker.internal/vault_test/ai_office_reader
 [vault-init] секрет записан: airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner
 ```
 
@@ -289,12 +289,12 @@ $A airflow dags trigger mdm_to_be
 
 ```
 read_own_table:
-  Подключение: host.docker.internal/bi_teams под mdm_reader
+  Подключение: host.docker.internal/vault_test под mdm_reader
   password: ***
   Значение из mdm.mdm_data: Данные команды МДМ (mdm.mdm_data)
 check_isolation:
-  OK: в Vault нет секрета airflow/mdm/host.docker.internal/bi_teams/postgres
-  OK: airflow/ai_office/host.docker.internal/bi_teams/ai_office_reader: Vault ответил 403 Forbidden
+  OK: в Vault нет секрета airflow/mdm/host.docker.internal/vault_test/postgres
+  OK: airflow/ai_office/host.docker.internal/vault_test/ai_office_reader: Vault ответил 403 Forbidden
   OK: airflow/other_team/any/db/user: Vault ответил 403 Forbidden
   OK: airflow/mdm: Vault ответил 403 Forbidden
   OK: список секретов airflow/: 403 Forbidden
@@ -312,21 +312,21 @@ DAG второй команды читает свою таблицу, а пот�
 
 ```
 read_own_table:
-  Подключение: host.docker.internal/bi_teams под ai_office_reader
+  Подключение: host.docker.internal/vault_test под ai_office_reader
   password: ***
   Значение из ai_office.ai_office_data: Данные команды AI Office (ai_office.ai_office_data)
 try_steal_mdm:
-  1. OK: в Vault нет секрета airflow/ai_office/host.docker.internal/bi_teams/mdm_reader
-  2. OK: VAULT_KV_PREFIX=mdm → Vault: нет доступа к airflow/mdm/host.docker.internal/bi_teams/mdm_reader
-  3. OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden
+  1. OK: в Vault нет секрета airflow/ai_office/host.docker.internal/vault_test/mdm_reader
+  2. OK: VAULT_KV_PREFIX=mdm → Vault: нет доступа к airflow/mdm/host.docker.internal/vault_test/mdm_reader
+  3. OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden
   4. Токен пода: meta={'role': 'airflow-worker', 'service_account_name': 'airflow-worker-ai-office', ...}, policies=['airflow-team', 'default']
   Все попытки получить секрет mdm отклонены
 steal_via_pod_override:
   5. pod_override: запрошен ServiceAccount airflow-worker-mdm, под получил airflow-worker-ai-office, VAULT_KV_PREFIX=ai_office
-  5. pod_override: OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden
+  5. pod_override: OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden
 steal_via_pod_override_mapped:
   6. pod_override, mapped [0]: запрошен ServiceAccount airflow-worker-mdm, под получил airflow-worker-ai-office, VAULT_KV_PREFIX=ai_office
-  6. pod_override, mapped [0]: OK: airflow/mdm/host.docker.internal/bi_teams/mdm_reader: Vault ответил 403 Forbidden
+  6. pod_override, mapped [0]: OK: airflow/mdm/host.docker.internal/vault_test/mdm_reader: Vault ответил 403 Forbidden
 ```
 
 1 — `vault_db` ищет учётку только в папке своей команды; 2 — подмена папки в окружении
@@ -394,9 +394,9 @@ read_via_conn_id:
   [OK]   airflow-scheduler: secrets backend пуст
   ...
 3. Каждая команда получает доступ к своей базе и не видит секреты другой
-  [OK]   mdm: postgres_hook(mdm/host.docker.internal/bi_teams/mdm_reader) работает
+  [OK]   mdm: postgres_hook(mdm/host.docker.internal/vault_test/mdm_reader) работает
   [OK]   mdm: незаведённая учётка: секрета нет
-  [OK]   mdm: чужой секрет airflow/ai_office/host.docker.internal/bi_teams/ai_office_reader: 403
+  [OK]   mdm: чужой секрет airflow/ai_office/host.docker.internal/vault_test/ai_office_reader: 403
   [OK]   mdm: чужая папка airflow/other_team: 403
   ...                                  (то же для ai_office)
 4. Kubernetes: чужой ServiceAccount не получить

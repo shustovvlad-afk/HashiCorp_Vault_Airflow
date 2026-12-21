@@ -12,8 +12,8 @@ KV()  { kubectl -n vault "$@"; }
 IMAGE=vault-airflow-sandbox:2.10.5
 
 set -a; . ./.env; set +a
-MDM_SECRET="mdm/${PG_HOST}/bi_teams/${MDM_PG_USER:-mdm_reader}"
-AI_SECRET="ai_office/${PG_HOST}/bi_teams/${AI_OFFICE_PG_USER:-ai_office_reader}"
+MDM_SECRET="mdm/${PG_HOST}/vault_test/${MDM_PG_USER:-mdm_reader}"
+AI_SECRET="ai_office/${PG_HOST}/vault_test/${AI_OFFICE_PG_USER:-ai_office_reader}"
 
 # Разовый под «как под задачи»: ServiceAccount, метки и окружение, которые ставит политика
 # кластера. Python-код — из stdin.   task_pod <ServiceAccount> <команда> [vault-client]

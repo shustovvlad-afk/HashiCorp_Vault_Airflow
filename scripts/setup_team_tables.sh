@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Таблицы команд в PostgreSQL (PG_HOST из .env) и учётки, каждая читает только свою.
 #
-#   база bi_teams
+#   база vault_test (общая с примером AS IS: public.test, scripts/setup_vault_test_db.sh)
 #   ├── схема mdm:       таблица mdm.mdm_data             ← SELECT только у MDM_PG_USER (mdm_reader)
 #   └── схема ai_office: таблица ai_office.ai_office_data ← SELECT только у AI_OFFICE_PG_USER (ai_office_reader)
 #
 # Идемпотентен: повторный запуск ничего не дублирует, пароль приводит к значению из .env.
 #
-# Пароли учёток хранятся только в .env и Vault: airflow/<команда>/<PG_HOST>/bi_teams/<учётка>
+# Пароли учёток хранятся только в .env и Vault: airflow/<команда>/<PG_HOST>/vault_test/<учётка>
 # (секреты пишет vault/init.sh). DAG получает их через модуль vault_db.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,8 +31,8 @@ docker run --rm -i --add-host host.docker.internal:host-gateway \
 \getenv ai_usr AI_OFFICE_PG_USER
 \getenv ai_pw AI_OFFICE_PG_PASSWORD
 
-SELECT 'CREATE DATABASE bi_teams'
- WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'bi_teams') \gexec
+SELECT 'CREATE DATABASE vault_test'
+ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'vault_test') \gexec
 
 SELECT format('CREATE ROLE %I LOGIN', :'mdm_usr')
  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'mdm_usr') \gexec
@@ -42,12 +42,13 @@ SELECT format('CREATE ROLE %I LOGIN', :'ai_usr')
 ALTER ROLE :"ai_usr"    WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'ai_pw';
 
 -- В базу пускаем только учётки команд (и суперпользователей).
-REVOKE CONNECT, TEMPORARY ON DATABASE bi_teams FROM PUBLIC;
-GRANT CONNECT ON DATABASE bi_teams TO :"mdm_usr";
-GRANT CONNECT ON DATABASE bi_teams TO :"ai_usr";
+REVOKE CONNECT, TEMPORARY ON DATABASE vault_test FROM PUBLIC;
+GRANT CONNECT ON DATABASE vault_test TO :"mdm_usr";
+GRANT CONNECT ON DATABASE vault_test TO :"ai_usr";
 
-\connect bi_teams
--- В public никто ничего не создаёт и не читает.
+\connect vault_test
+-- В public — только таблица test примера AS IS; права на неё выдаёт setup_vault_test_db.sh
+-- явно, учётки команд в public ничего не создают и не читают.
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 -- Команда МДМ
@@ -83,4 +84,4 @@ SELECT format('%s: SELECT mdm.mdm_data=%s, SELECT ai_office.ai_office_data=%s', 
               has_table_privilege(r, 'ai_office.ai_office_data', 'SELECT')) AS privileges
   FROM unnest(ARRAY[:'mdm_usr', :'ai_usr']) AS r;
 SQL
-echo "Готово: база bi_teams, mdm.mdm_data → ${MDM_PG_USER}, ai_office.ai_office_data → ${AI_OFFICE_PG_USER} (только SELECT)."
+echo "Готово: база vault_test, mdm.mdm_data → ${MDM_PG_USER}, ai_office.ai_office_data → ${AI_OFFICE_PG_USER} (только SELECT)."

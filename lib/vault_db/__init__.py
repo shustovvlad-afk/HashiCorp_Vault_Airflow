@@ -5,7 +5,7 @@ DAG знает только сервер, базу и учётку. Пароль
 
     from vault_db import postgres_hook
 
-    hook = postgres_hook(server="pg-prod-01", database="bi_teams", login="mdm_reader")
+    hook = postgres_hook(server="pg-prod-01", database="vault_test", login="mdm_reader")
     hook.get_first("SELECT 1")
 
 Где лежит секрет (KV v2, mount ``airflow``)::

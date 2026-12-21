@@ -6,7 +6,7 @@ airflow/<команда>/<сервер>/<база>/<учётка> (команд�
 Задача выполняется в своём поде (KubernetesExecutor) с ServiceAccount airflow-worker-mdm,
 его и папку команды подставляет политика кластера.
 
-В песочнице: airflow/mdm/host.docker.internal/bi_teams/mdm_reader
+В песочнице: airflow/mdm/host.docker.internal/vault_test/mdm_reader
 (БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
 В prod то же самое для бывшего соединения pg_bi_mdm:
     postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
@@ -24,7 +24,7 @@ from datetime import datetime
 from airflow.decorators import dag, task
 
 SERVER = "host.docker.internal"  # имя сервера PostgreSQL (в песочнице — хост с Docker)
-DATABASE = "bi_teams"
+DATABASE = "vault_test"
 LOGIN = "mdm_reader"
 TABLE = "mdm.mdm_data"
 
