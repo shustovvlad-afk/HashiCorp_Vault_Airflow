@@ -292,7 +292,7 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
    [doc/prod_install.md](doc/prod_install.md) описывают риск, меры и работы DevOps
    для KubernetesExecutor.
 
-**Критерии готовности** — выполнены (`check_sandbox.sh`: 34 из 34).
+**Критерии готовности** — выполнены (`check_sandbox.sh`: 45 из 45).
 
 - `pod_override` с чужим ServiceAccount не даёт DAG-у секретов другой команды
   (политика заменяет его, хук отклоняет под, если политика не сработала).
