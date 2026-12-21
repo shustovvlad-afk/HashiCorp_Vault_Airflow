@@ -196,6 +196,13 @@ hook = postgres_hook(server="host.docker.internal", database="vault_test", login
   (Kubernetes)»; её источник `doc/prod_install.md` остаётся в репозитории и на сайт
   больше не публикуется.
 
+Протокол встречи 21.12.2026: «Airflow + Vault Архитектура. Протокольные встречи. 21.12.2026».
+
+- Ссылка: https://kb.bi.group/document/view/17f0ae16-70cd-4090-8307-eaf5b2a68d2d
+- ID документа: `17f0ae16-70cd-4090-8307-eaf5b2a68d2d`, тот же каталог.
+- Создана 21.12.2026 как заготовка (тема, участники, вопросы, решения, задачи);
+  содержимое встречи пока не заполнено.
+
 Относительные ссылки на файлы репозитория при публикации заменяются ссылками на
 корпоративный GitLab
 (`https://git.bi.group/mdm/arhitecture/-/blob/main/Airflow_vault/...`, папки — `/-/tree/main/...`).
