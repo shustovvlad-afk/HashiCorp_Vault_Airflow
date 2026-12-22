@@ -1,8 +1,8 @@
-# Как в prod (git.bi.group/mdm/airflow/airflow): Airflow 2.10.3 на Python 3.9.
+# Airflow 2.8.4 на Python 3.9 (в prod, git.bi.group/mdm/airflow/airflow, — 2.10.3 на Python 3.9).
 # Базовый образ prod (registry.bi.group/.../airflow-ingestion-custom) из песочницы недоступен
-# и тяжёл для ноутбука, поэтому берётся официальный образ той же версии Airflow и Python,
+# и тяжёл для ноутбука, поэтому берётся официальный образ Airflow на том же Python,
 # а версии пакетов, важных для vault_db, закреплены как в prod (docker/airflow/requirements.txt).
-FROM apache/airflow:2.10.3-python3.9
+FROM apache/airflow:2.8.4-python3.9
 
 # Только для песочницы: mc, чтобы смотреть файлы в поде (af dag → mc). В prod не нужен.
 USER root
@@ -11,7 +11,7 @@ RUN apt-get update \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 USER airflow
 
-# Остальные версии — из constraints Airflow 2.10.3; строки пакетов, которые закреплены в
+# Остальные версии — из constraints Airflow 2.8.4; строки пакетов, которые закреплены в
 # requirements.txt по prod, из constraints убираются, иначе pip откажется ставить.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --chown=airflow:root docker/airflow/requirements.txt /requirements.txt

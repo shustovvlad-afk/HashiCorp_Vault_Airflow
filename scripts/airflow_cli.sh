@@ -28,10 +28,10 @@ cmd=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1:]))' "$@")
 
 name="airflow-cli-$RANDOM"   # имя контейнера = имя пода: к нему подключается kubectl run -i
 kubectl -n mdm-airflow run "$name" --rm -i --quiet --restart=Never \
-  --image=vault-airflow-sandbox:2.10.3 --image-pull-policy=Never --labels=vault-client=true \
+  --image=vault-airflow-sandbox:2.8.4 --image-pull-policy=Never --labels=vault-client=true \
   --pod-running-timeout=3m --overrides "$(cat <<JSON
 {"spec":{"automountServiceAccountToken":false,"containers":[{"name":"$name",
-  "image":"vault-airflow-sandbox:2.10.3","imagePullPolicy":"Never","stdin":true,"stdinOnce":true,
+  "image":"vault-airflow-sandbox:2.8.4","imagePullPolicy":"Never","stdin":true,"stdinOnce":true,
   "command":$cmd,"env":[$envs],
   "resources":{"limits":{"cpu":"1","memory":"768Mi"}}}]}}
 JSON

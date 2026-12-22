@@ -15,7 +15,7 @@ Airflow о Vault не знает: secrets backend не настроен, в ко
 Airflow нет ни паролей, ни настроек Vault.
 
 Песочница устроена как prod (репозиторий prod-образа и деплоя —
-`git.bi.group/mdm/airflow/airflow`): Airflow 2.10.3 на Python 3.9, **KubernetesExecutor**
+`git.bi.group/mdm/airflow/airflow`): Airflow 2.8.4 на Python 3.9 (в prod — 2.10.3), **KubernetesExecutor**
 (каждая задача — отдельный под), Helm-чарт сообщества `airflow-stable/airflow` 8.9.0
 (airflow-helm), namespace `mdm-airflow`, релиз `airflow`. Kubernetes — k3d на этом
 компьютере, Vault работает в том же кластере. Команды две — `mdm` и `ai_office` — в
@@ -521,7 +521,7 @@ T=$(kubectl -n vault exec -it deploy/vault -- vault login -field=token -method=u
   разбирает DAG processor без прав. Webserver код DAG-ов не выполняет, но права на поды у
   него есть: отдельный ServiceAccount чарт 8.9.0 не поддерживает.
 - **Образ**: в prod базовый образ `registry.bi.group/mdm/airflow/airflow-ingestion-custom`
-  (OpenMetadata, Spark, Chrome и др.), в песочнице — официальный `apache/airflow:2.10.3-python3.9`
+  (OpenMetadata, Spark, Chrome и др.), в песочнице — официальный `apache/airflow:2.8.4-python3.9`
   с теми же версиями `apache-airflow-providers-postgres`, `psycopg2-binary`, `SQLAlchemy`,
   `pydantic`. В prod в `requirements.txt` нужно добавить `apache-airflow-providers-hashicorp`
   (или `hvac`) для `vault_db`.

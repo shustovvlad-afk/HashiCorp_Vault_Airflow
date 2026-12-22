@@ -10,7 +10,7 @@ bad() { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
 NS=mdm-airflow
 KA()  { kubectl -n $NS "$@"; }
 KV()  { kubectl -n vault "$@"; }
-IMAGE=vault-airflow-sandbox:2.10.3
+IMAGE=vault-airflow-sandbox:2.8.4
 
 set -a; . ./.env; set +a
 MDM_SECRET="mdm/${PG_HOST}/vault_test/${MDM_PG_USER:-mdm_reader}"

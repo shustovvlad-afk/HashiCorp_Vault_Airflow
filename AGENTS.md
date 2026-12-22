@@ -92,7 +92,7 @@ Airflow: достаточно вывести его в лог через `print(
 
 **Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Песочница повторяет
 prod (`https://git.bi.group/mdm/airflow/airflow` — репозиторий образа и деплоя prod, **только
-чтение**, изменения туда не вносить): Airflow 2.10.3 на Python 3.9, **KubernetesExecutor**,
+чтение**, изменения туда не вносить): Airflow 2.8.4 на Python 3.9 (в prod — 2.10.3), **KubernetesExecutor**,
 Helm-чарт сообщества `airflow-stable/airflow` 8.9.0, namespace `mdm-airflow`, релиз
 `airflow`; кластер — k3d. Airflow о
 Vault не знает: secrets backend не настроен, соединений с паролями в Airflow нет. DAG

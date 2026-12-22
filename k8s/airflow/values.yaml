@@ -19,7 +19,7 @@ airflow:
   legacyCommands: false
   image:
     repository: vault-airflow-sandbox
-    tag: "2.10.3"
+    tag: "2.8.4"
     pullPolicy: Never          # образ импортирует в k3d scripts/k8s_up.sh
   executor: KubernetesExecutor
 

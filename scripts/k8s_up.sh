@@ -11,10 +11,10 @@ cd "$(dirname "$0")/.."
 
 CLUSTER=vault-airflow
 # Как в prod (git.bi.group/mdm/airflow/airflow): чарт сообщества airflow-helm 8.9.0,
-# namespace mdm-airflow, релиз airflow, Airflow 2.10.3.
+# namespace mdm-airflow, релиз airflow. Airflow 2.8.4 (в prod — 2.10.3).
 CHART_VERSION=8.9.0
 NS=mdm-airflow
-IMAGE=vault-airflow-sandbox:2.10.3
+IMAGE=vault-airflow-sandbox:2.8.4
 K="kubectl --context k3d-$CLUSTER"
 # Постоянный порт API кластера (иначе k3d выбирает случайный при создании). Слушает все
 # адреса компьютера, вход только по клиентскому сертификату из kubeconfig. С другого
