@@ -90,8 +90,11 @@ Airflow: достаточно вывести его в лог через `print(
 
 Описание, запуск и ограничения — в [README.md](README.md).
 
-**Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Airflow 2.10 на
-**KubernetesExecutor** (как в prod) в кластере k3d. Airflow о
+**Принятое решение (упрощение).** Команды две — `mdm` и `ai_office`. Песочница повторяет
+prod (`https://git.bi.group/mdm/airflow/airflow` — репозиторий образа и деплоя prod, **только
+чтение**, изменения туда не вносить): Airflow 2.10.3 на Python 3.9, **KubernetesExecutor**,
+Helm-чарт сообщества `airflow-stable/airflow` 8.9.0, namespace `mdm-airflow`, релиз
+`airflow`; кластер — k3d. Airflow о
 Vault не знает: secrets backend не настроен, соединений с паролями в Airflow нет. DAG
 знает только сервер, базу и учётку и получает подключение через модуль:
 
@@ -112,9 +115,9 @@ hook = postgres_hook(server="host.docker.internal", database="vault_test", login
 
 | Путь | Назначение |
 |---|---|
-| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Кластер k3d `vault-airflow` (1 узел, `--servers-memory 4g`, API кластера на порту 6550), сборка и импорт образа, Vault, Airflow (Helm-чарт 1.16.0); остановка и удаление |
+| `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Кластер k3d `vault-airflow` (1 узел, `--servers-memory 4g`, API кластера на порту 6550), сборка и импорт образа, Vault, Airflow (Helm-чарт `airflow-stable/airflow` 8.9.0, как в prod); остановка и удаление |
 | `k8s/vault/` | Vault (dev, namespace `vault`, только `ClusterIP`), ServiceAccount `vault` с `system:auth-delegator`, NetworkPolicy (к Vault — только поды с `vault-client=true`), Job `vault-init` |
-| `k8s/airflow/base.yaml`, `k8s/airflow/values.yaml` | Namespace `airflow`, ServiceAccount-ы команд, тома `./dags` и `./logs` (hostPath узла), метабаза; values чарта: KubernetesExecutor, отдельный DAG processor, лимиты ресурсов |
+| `k8s/airflow/base.yaml`, `k8s/airflow/values.yaml` | Namespace `mdm-airflow`, ServiceAccount-ы команд, тома `./dags` и `./logs` (hostPath узла), метабаза; values чарта 8.9.0: KubernetesExecutor, DAG processor через `extraManifests` (в чарте его нет), лимиты ресурсов |
 | `vault/init.sh`, `vault/policies/` | Настройка Vault: аудит, KV v2 `airflow/`, Kubernetes auth и роль `airflow-worker`, сущности `team-<команда>`, userpass `<команда>_admin`, политики `airflow-team`/`airflow-team-admin` (шаблон по `metadata.team`), секреты команд |
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)`. Настройки — env пода задачи (`VAULT_KV_PREFIX`, `VAULT_AUTH_METHOD=kubernetes`, `VAULT_AUTH_ROLE` и др.) |
 | `config/airflow_local_settings.py` | Cluster policy: `dags/<team>/` → `access_control`; `task_policy` заменяет `executor_config` целиком (ServiceAccount, метки, `VAULT_KV_PREFIX` команды); `pod_mutation_hook` в scheduler сверяет под с командой DAG-а (`TEAMS`) |
@@ -147,9 +150,15 @@ hook = postgres_hook(server="host.docker.internal", database="vault_test", login
 - Не заводить роль, политику или AppRole на команду: роль `airflow-worker` и политики
   `airflow-team`/`airflow-team-admin` общие. Новая команда добавляется во все места из
   раздела README «Добавить команду».
-- Права создавать поды — только у scheduler (и у `airflow-worker` чарта, который
-  поды задач не получают). DAG processor, webserver и ServiceAccount-ы команд —
-  без прав в Kubernetes. Vault не публиковать на порт компьютера (NodePort,
+- Права создавать поды — только у ServiceAccount `airflow` чарта 8.9.0: он общий у
+  scheduler, webserver и шаблона пода (так в prod, отдельный ServiceAccount для webserver
+  чарт не поддерживает); поды задач команд его не получают. DAG processor и
+  ServiceAccount-ы команд — без прав в Kubernetes, у DAG processor токен не монтируется,
+  scheduler DAG-и не разбирает (`AIRFLOW__SCHEDULER__STANDALONE_DAG_PROCESSOR=True`).
+- Версии и настройки песочницы сверять с prod (`git.bi.group/mdm/airflow/airflow`:
+  `Dockerfile`, `requirements.txt`, `.gitlab-ci.yml`); копия зависимостей prod —
+  `docker/airflow/bi_prod_requirements.txt`. Values prod в репозитории нет (CI делает
+  `helm upgrade --reuse-values`). Vault не публиковать на порт компьютера (NodePort,
   `-p` k3d): под обойдёт NetworkPolicy через `host.docker.internal`. Тот же обход
   открывает `kubectl port-forward`, даже на `127.0.0.1` (Docker Desktop пропускает
   `host.docker.internal` к портам компьютера), а с `--address <IP>` Vault ещё и виден в
@@ -297,9 +306,11 @@ executor_config={"pod_override": k8s.V1Pod(spec=k8s.V1PodSpec(
      из метабазы по `dag_id` (`DagModel.fileloc`), ServiceAccount, метка и
      `VAULT_KV_PREFIX` пода должны ей соответствовать, иначе исключение и под не
      создаётся. Подам не от KubernetesExecutor ServiceAccount команд запрещены.
-2. Отдельный DAG processor (`dagProcessor.enabled`) со своим ServiceAccount без прав на
-   поды: код DAG-файлов при разборе выполняется там. Права на поды — только у
-   scheduler (и у `airflow-worker` чарта, которого поды задач не получают).
+2. Отдельный DAG processor со своим ServiceAccount без прав на поды: код DAG-файлов при
+   разборе выполняется там. В чарте 8.9.0 (как в prod) DAG processor-а нет: он добавлен
+   Deployment-ом в `extraManifests` (`k8s/airflow/values.yaml`), scheduler DAG-и не
+   разбирает (`standalone_dag_processor`). Права на поды — у ServiceAccount `airflow`
+   чарта (scheduler и webserver); поды задач команд его не получают.
 3. NetworkPolicy в namespace `vault`: к Vault — только поды с `vault-client=true`.
    Vault не публикуется на порт компьютера: проверено, что под через
    `host.docker.internal:8200` иначе обходит NetworkPolicy. То же при работающем
@@ -346,8 +357,8 @@ Airflow нет вообще.
 # 2. Секрет в Vault (Job vault-init)
 ./scripts/k8s_up.sh vault
 # 3. DAG (CLI — в поде DAG processor)
-kubectl -n airflow exec deploy/airflow-dag-processor -c dag-processor -- airflow dags unpause mdm_to_be
-kubectl -n airflow exec deploy/airflow-dag-processor -c dag-processor -- airflow dags trigger mdm_to_be
+kubectl -n mdm-airflow exec deploy/airflow-dag-processor -c airflow-dag-processor -- airflow dags unpause mdm_to_be
+kubectl -n mdm-airflow exec deploy/airflow-dag-processor -c airflow-dag-processor -- airflow dags trigger mdm_to_be
 ```
 
 **Ожидаемый результат**

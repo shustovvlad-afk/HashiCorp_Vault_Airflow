@@ -3,9 +3,9 @@
 Запускает scripts/check_sandbox.sh (или вручную):
 
   # task_policy — там, где разбираются DAG-и
-  kubectl -n airflow exec -i deploy/airflow-dag-processor -c dag-processor -- python - policy < scripts/test_pod_policy.py
+  kubectl -n mdm-airflow exec -i deploy/airflow-dag-processor -c airflow-dag-processor -- python - policy < scripts/test_pod_policy.py
   # pod_mutation_hook — там, где KubernetesExecutor создаёт поды
-  kubectl -n airflow exec -i deploy/airflow-scheduler -c scheduler -- python - hook < scripts/test_pod_policy.py
+  kubectl -n mdm-airflow exec -i deploy/airflow-scheduler -c airflow-scheduler -- python - hook < scripts/test_pod_policy.py
 
 paths:  команда определяется по пути файла и для тома, и для git-sync; DAG без папки команды
   отклоняется, а в переходном режиме (AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM) остаётся как был.
@@ -114,7 +114,10 @@ def test_hook() -> None:
 
     from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator, PodMutationHookException
 
-    base = PodGenerator.deserialize_model_file("/opt/airflow/pod_templates/pod_template_file.yaml")
+    from airflow.configuration import conf
+
+    # Шаблон пода чарта (в 8.9.0 — /opt/airflow/pod_templates/pod_template.yaml).
+    base = PodGenerator.deserialize_model_file(conf.get("kubernetes_executor", "pod_template_file"))
 
     def override(sa: str, team: str, prefix: str) -> k8s.V1Pod:
         return k8s.V1Pod(
@@ -129,7 +132,7 @@ def test_hook() -> None:
         return PodGenerator.construct_pod(
             dag_id=dag_id, task_id="t", pod_id="test-pod", try_number=1, kube_image="img",
             date=datetime.now(timezone.utc), args=["airflow", "tasks", "run"],
-            pod_override_object=pod_override, base_worker_pod=base, namespace="airflow",
+            pod_override_object=pod_override, base_worker_pod=base, namespace=conf.get("kubernetes_executor", "namespace"),
             scheduler_job_id="1", run_id="manual__test", with_mutation_hook=True,
         )
 

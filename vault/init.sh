@@ -17,7 +17,7 @@ has() { vault "$1" list -format=json 2>/dev/null | grep -q "\"$2/\""; }
 
 # Команды песочницы: <команда>:<ServiceAccount подов её задач в namespace AIRFLOW_NAMESPACE>.
 TEAMS=${TEAMS:-"mdm:airflow-worker-mdm ai_office:airflow-worker-ai-office"}
-AIRFLOW_NAMESPACE=${AIRFLOW_NAMESPACE:-airflow}
+AIRFLOW_NAMESPACE=${AIRFLOW_NAMESPACE:-mdm-airflow}
 
 until vault status >/dev/null 2>&1; do log "жду Vault..."; sleep 1; done
 
@@ -60,6 +60,18 @@ bind_identity() {
   acc=$(vault read -field=accessor "sys/auth/$mount")
   cur=$(vault write -field=id identity/lookup/entity \
           alias_name="$alias" alias_mount_accessor="$acc" 2>/dev/null || true)
+  # У сущности может быть только один alias на метод входа. Старый alias (например, после
+  # смены namespace Airflow: airflow/... → mdm-airflow/...) удаляется, иначе Vault ответит
+  # «Alias already exists for requested entity and mount accessor».
+  if [ -z "$cur" ]; then
+    for aid in $(vault list identity/entity-alias/id 2>/dev/null | tail -n +3); do
+      [ "$(vault read -field=canonical_id "identity/entity-alias/id/$aid")" = "$id" ] || continue
+      [ "$(vault read -field=mount_accessor "identity/entity-alias/id/$aid")" = "$acc" ] || continue
+      old=$(vault read -field=name "identity/entity-alias/id/$aid")
+      vault delete "identity/entity-alias/id/$aid" >/dev/null
+      log "сущность $name: старый alias $mount: $old удалён"
+    done
+  fi
   if [ -z "$cur" ]; then
     vault write identity/entity-alias name="$alias" canonical_id="$id" mount_accessor="$acc" >/dev/null
   elif [ "$cur" != "$id" ]; then

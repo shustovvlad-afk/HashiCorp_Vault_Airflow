@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Роли и пользователи команд в Airflow. Метабазу и пользователя admin создаёт Helm-чарт
-# (migrateDatabaseJob, createUserJob); этот скрипт scripts/k8s_up.sh выполняет в поде
-# scheduler. TEAM_PASSWORD передаётся через окружение.
+# Пользователь admin, роли и пользователи команд в Airflow. Метабазу создаёт Helm-чарт
+# (Job db-migrations); этот скрипт scripts/k8s_up.sh выполняет в поде scheduler.
+# ADMIN_PASSWORD и TEAM_PASSWORD передаются через окружение.
 set -euo pipefail
 
 TEAMS="mdm ai_office"
 airflow sync-perm >/dev/null
+
+if airflow users list -o plain 2>/dev/null | awk '{print $2}' | grep -qx admin; then
+  echo "Пользователь admin уже есть"
+else
+  airflow users create -u admin -r Admin -p "${ADMIN_PASSWORD}" -f admin -l Sandbox -e admin@example.com >/dev/null
+  echo "Пользователь admin создан"
+fi
 
 # Роль команды: базовый доступ к UI без глобальных прав на DAG-и и без
 # Connections/Variables. Права на конкретные DAG-и выдаёт политика кластера

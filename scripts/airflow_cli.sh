@@ -11,7 +11,7 @@
 #
 # У пода нет токена ServiceAccount: в Vault он ходит только с явно переданным VAULT_TOKEN
 # (человек-администратор секретов команды). Метка vault-client=true пускает его к Vault
-# по сети; создавать поды в namespace airflow может только платформенная команда.
+# по сети; создавать поды в namespace mdm-airflow может только платформенная команда.
 set -euo pipefail
 
 envs='{"name":"VAULT_ADDR","value":"http://vault.vault.svc:8200"},
@@ -27,11 +27,11 @@ done
 cmd=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1:]))' "$@")
 
 name="airflow-cli-$RANDOM"   # имя контейнера = имя пода: к нему подключается kubectl run -i
-kubectl -n airflow run "$name" --rm -i --quiet --restart=Never \
-  --image=vault-airflow-sandbox:2.10.5 --image-pull-policy=Never --labels=vault-client=true \
+kubectl -n mdm-airflow run "$name" --rm -i --quiet --restart=Never \
+  --image=vault-airflow-sandbox:2.10.3 --image-pull-policy=Never --labels=vault-client=true \
   --pod-running-timeout=3m --overrides "$(cat <<JSON
 {"spec":{"automountServiceAccountToken":false,"containers":[{"name":"$name",
-  "image":"vault-airflow-sandbox:2.10.5","imagePullPolicy":"Never","stdin":true,"stdinOnce":true,
+  "image":"vault-airflow-sandbox:2.10.3","imagePullPolicy":"Never","stdin":true,"stdinOnce":true,
   "command":$cmd,"env":[$envs],
   "resources":{"limits":{"cpu":"1","memory":"768Mi"}}}]}}
 JSON

@@ -24,11 +24,13 @@ DAG-и вне папок команд по умолчанию отклоняют
 можно задать всем компонентам Airflow ``AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true`` (Helm:
 ``env``): такие DAG-и работают как раньше, с ServiceAccount из шаблона пода, а под с
 ServiceAccount или метками команды для них не создаётся. Ограничение режима: ServiceAccount
-из чарта (``airflow-worker``) вправе создавать поды, поэтому код такого DAG-а может
-создать под с ServiceAccount команды напрямую через API Kubernetes, мимо политики.
+шаблона пода из чарта (``airflow`` в чарте airflow-helm 8.9.0, как в prod) вправе создавать
+поды, поэтому код такого DAG-а может создать под с ServiceAccount команды напрямую через API
+Kubernetes, мимо политики.
 
-Права в Kubernetes: создавать поды может только ServiceAccount scheduler. У DAG processor
-(где выполняется код DAG-файлов при разборе) и у ServiceAccount команд таких прав нет.
+Права в Kubernetes: создавать поды может только ServiceAccount scheduler (в чарте 8.9.0 он
+общий с webserver). У DAG processor (где выполняется код DAG-файлов при разборе) и у
+ServiceAccount команд таких прав нет.
 
 Новая команда добавляется в ``TEAMS`` вместе со своим ServiceAccount
 (k8s/airflow/base.yaml) и сущностью в Vault (vault/init.sh), см. README.

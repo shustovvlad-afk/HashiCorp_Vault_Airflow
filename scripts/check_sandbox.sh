@@ -7,9 +7,10 @@ cd "$(dirname "$0")/.."
 PASS=0; FAIL=0
 ok()  { echo "  [OK]   $*"; PASS=$((PASS + 1)); }
 bad() { echo "  [FAIL] $*"; FAIL=$((FAIL + 1)); }
-KA()  { kubectl -n airflow "$@"; }
+NS=mdm-airflow
+KA()  { kubectl -n $NS "$@"; }
 KV()  { kubectl -n vault "$@"; }
-IMAGE=vault-airflow-sandbox:2.10.5
+IMAGE=vault-airflow-sandbox:2.10.3
 
 set -a; . ./.env; set +a
 MDM_SECRET="mdm/${PG_HOST}/vault_test/${MDM_PG_USER:-mdm_reader}"
@@ -38,7 +39,7 @@ n=$(KA exec deploy/airflow-db -- psql -U airflow -tAc \
 [[ "$n" == "0" ]] && ok "соединений с паролями: 0" || bad "соединений с паролями: $n"
 
 echo "2. Airflow не зависит от Vault: secrets backend не настроен"
-for c in airflow-scheduler:scheduler airflow-dag-processor:dag-processor airflow-webserver:webserver; do
+for c in airflow-scheduler:airflow-scheduler airflow-dag-processor:airflow-dag-processor airflow-web:airflow-web; do
   b=$(KA exec "deploy/${c%%:*}" -c "${c#*:}" -- airflow config get-value secrets backend 2>/dev/null | tr -d '\r')
   [[ -z "$b" ]] && ok "${c%%:*}: secrets backend пуст" || bad "${c%%:*}: secrets backend = $b"
 done
@@ -69,17 +70,24 @@ check_team airflow-worker-mdm       mdm       "$MDM_SECRET" "$AI_SECRET"
 check_team airflow-worker-ai-office ai_office "$AI_SECRET"  "$MDM_SECRET"
 
 echo "4. Kubernetes: чужой ServiceAccount не получить"
-for sa in airflow-dag-processor airflow-webserver airflow-worker-mdm airflow-worker-ai-office; do
-  r=$(kubectl auth can-i create pods -n airflow --as="system:serviceaccount:airflow:$sa")
+# Чарт 8.9.0 (как в prod): у scheduler, webserver и шаблона пода один ServiceAccount airflow
+# с правами на поды — без него KubernetesExecutor не работает. Поэтому DAG-и разбирает DAG
+# processor со своим ServiceAccount без прав, а scheduler их не разбирает.
+for sa in airflow-dag-processor airflow-worker-mdm airflow-worker-ai-office; do
+  r=$(kubectl auth can-i create pods -n $NS --as="system:serviceaccount:$NS:$sa")
   [[ "$r" == "no" ]] && ok "$sa не может создавать поды" || bad "$sa может создавать поды"
 done
-out=$(KA exec deploy/airflow-scheduler -c scheduler -- python -c "
+v=$(KA exec deploy/airflow-scheduler -c airflow-scheduler -- airflow config get-value scheduler standalone_dag_processor 2>/dev/null | tr -d '\r')
+[[ "$v" == "True" ]] && ok "scheduler не разбирает DAG-и (standalone_dag_processor=True)" || bad "scheduler разбирает DAG-и: standalone_dag_processor=$v"
+v=$(KA get deploy/airflow-dag-processor -o jsonpath='{.spec.template.spec.automountServiceAccountToken}')
+[[ "$v" == "false" ]] && ok "в DAG processor не смонтирован токен ServiceAccount" || bad "в DAG processor смонтирован токен ServiceAccount"
+out=$(KA exec deploy/airflow-scheduler -c airflow-scheduler -- python -c "
 import urllib.request as u
 try: u.urlopen('http://vault.vault.svc:8200/v1/sys/health', timeout=4); print('open')
 except Exception: print('closed')" 2>/dev/null)
 [[ "$out" == *closed* ]] && ok "scheduler не видит Vault по сети (NetworkPolicy)" || bad "scheduler видит Vault"
-# ServiceAccount без сущности команды (airflow-worker из Helm-чарта): вход есть, прав нет.
-out=$(task_pod airflow-worker none <<PY
+# ServiceAccount без сущности команды (airflow из Helm-чарта, шаблон пода): вход есть, прав нет.
+out=$(task_pod airflow none <<PY
 import hvac, os, pathlib
 c = hvac.Client(url=os.environ["VAULT_ADDR"])
 c.auth.kubernetes.login(role="airflow-worker", jwt=pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text())
@@ -88,11 +96,11 @@ for p in ("$MDM_SECRET", "$AI_SECRET"):
     except hvac.exceptions.Forbidden: print("forbidden")
 PY
 )
-[[ $(grep -c '^forbidden$' <<<"$out") == 2 ]] && ok "ServiceAccount без команды (airflow-worker): 403 на секреты обеих команд" \
+[[ $(grep -c '^forbidden$' <<<"$out") == 2 ]] && ok "ServiceAccount без команды (airflow): 403 на секреты обеих команд" \
   || bad "ServiceAccount без команды: $out"
 
 echo "5. Политика кластера: executor_config / pod_override не дают чужой ServiceAccount"
-for part in policy:airflow-dag-processor:dag-processor hook:airflow-scheduler:scheduler; do
+for part in policy:airflow-dag-processor:airflow-dag-processor hook:airflow-scheduler:airflow-scheduler; do
   IFS=: read -r mode deploy container <<<"$part"
   out=$(KA exec -i "deploy/$deploy" -c "$container" -- python - "$mode" < scripts/test_pod_policy.py 2>/dev/null)
   while IFS= read -r line; do

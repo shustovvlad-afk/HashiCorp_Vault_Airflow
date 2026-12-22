@@ -14,9 +14,11 @@ hook.get_first("SELECT ...")
 Airflow о Vault не знает: secrets backend не настроен, в конфиге, метабазе и UI
 Airflow нет ни паролей, ни настроек Vault.
 
-Песочница устроена как prod: Airflow 2.10 на **KubernetesExecutor** (каждая задача —
-отдельный под), Kubernetes — k3d на этом компьютере, Airflow ставится официальным
-Helm-чартом, Vault работает в том же кластере. Команды две — `mdm` и `ai_office` — в
+Песочница устроена как prod (репозиторий prod-образа и деплоя —
+`git.bi.group/mdm/airflow/airflow`): Airflow 2.10.3 на Python 3.9, **KubernetesExecutor**
+(каждая задача — отдельный под), Helm-чарт сообщества `airflow-stable/airflow` 8.9.0
+(airflow-helm), namespace `mdm-airflow`, релиз `airflow`. Kubernetes — k3d на этом
+компьютере, Vault работает в том же кластере. Команды две — `mdm` и `ai_office` — в
 одном Airflow. Роль и политика в Vault **одни на все команды**: команду Vault
 определяет по ServiceAccount пода задачи, а ServiceAccount команды подставляет
 политика кластера Airflow (см. «Как задача получает ServiceAccount команды»).
@@ -55,7 +57,7 @@ hook = postgres_hook(server="host.docker.internal", database="vault_test", login
 | `print(password)` в DAG-е | В логе выводится `***` (модуль регистрирует пароль в маскировщике Airflow) |
 | DAG читает чужие секреты | Под задачи входит в Vault по токену своего ServiceAccount. Политика `airflow-team` пускает только в `airflow/<команда>/*`, чужой путь — 403. Подменить папку (`VAULT_KV_PREFIX`) в коде задачи бесполезно: команду Vault берёт из ServiceAccount |
 | DAG просит под с ServiceAccount чужой команды (`executor_config={"pod_override": ...}`) | `task_policy` заменяет `executor_config` целиком (в том числе у `.expand()`), `pod_mutation_hook` в scheduler отклоняет под, если ServiceAccount не совпадает с командой DAG-а |
-| Код DAG-файла при разборе сам создаёт под через клиент Kubernetes | DAG-и разбирает отдельный DAG processor, у его ServiceAccount нет прав на поды. Права на поды — только у scheduler |
+| Код DAG-файла при разборе сам создаёт под через клиент Kubernetes | DAG-и разбирает отдельный DAG processor (`standalone_dag_processor`), у его ServiceAccount нет прав на поды, токен не смонтирован. В чарте 8.9.0 DAG processor-а нет — он добавлен через `extraManifests` |
 | Под задачи создаёт другой под (KubernetesPodOperator) с чужим ServiceAccount | У ServiceAccount команд нет прав в Kubernetes; `pod_mutation_hook` запрещает ServiceAccount команд подам не от KubernetesExecutor |
 | Scheduler или webserver ходит в Vault | NetworkPolicy: к Vault пускаются только поды с меткой `vault-client=true` (её ставит политика кластера). Vault не опубликован на порт компьютера; `kubectl port-forward` открывает обход, поэтому его держат только на время работы с UI (раздел «Демо-DAG-и») |
 | Непонятно, кто и когда читал секрет | В Vault включён аудит: каждое чтение пишется в журнал |
@@ -67,13 +69,13 @@ hook = postgres_hook(server="host.docker.internal", database="vault_test", login
 
 | В Vault | Сколько | Что это |
 |---|---|---|
-| Роль Kubernetes auth `airflow-worker` | одна | пускает ServiceAccount-ы из namespace `airflow`; Vault проверяет токен через API кластера (TokenReview) |
+| Роль Kubernetes auth `airflow-worker` | одна | пускает ServiceAccount-ы из namespace `mdm-airflow`; Vault проверяет токен через API кластера (TokenReview) |
 | Политика `airflow-team` | одна | `airflow/data/{{identity.entity.metadata.team}}/*` — только чтение |
 | Политика `airflow-team-admin` | одна | то же для людей-администраторов секретов: запись |
-| Сущность `team-<команда>` | на команду | `metadata team=<команда>`, alias — ServiceAccount `airflow/airflow-worker-<команда>` |
+| Сущность `team-<команда>` | на команду | `metadata team=<команда>`, alias — ServiceAccount `mdm-airflow/airflow-worker-<команда>` |
 
-ServiceAccount, который не привязан к сущности команды (scheduler, webserver,
-`airflow-worker` из Helm-чарта), войдёт, но не прочитает ничего: шаблон политики у него
+ServiceAccount, который не привязан к сущности команды (`airflow` из Helm-чарта — у
+scheduler, webserver и шаблона пода), войдёт, но не прочитает ничего: шаблон политики у него
 не раскрывается. Новая команда — это новая сущность (и её секреты), а не новые роль и
 политика.
 
@@ -88,7 +90,7 @@ ServiceAccount, который не привязан к сущности ком�
 | `dag_policy` (DAG processor) | DAG должен лежать в `dags/<команда>/` (папка DAG-ов — из `[core] dags_folder`, подходит и для git-sync); права в UI — у роли команды. Переходный режим для prod `AIRFLOW_ALLOW_DAGS_WITHOUT_TEAM=true` не отклоняет DAG-и без папки команды, в песочнице выключен |
 | `task_policy` (DAG processor) | `executor_config` **заменяется целиком**: ServiceAccount `airflow-worker-<команда>`, метки `airflow-team` и `vault-client`, `VAULT_KV_PREFIX`. `pod_override` из кода DAG-а отбрасывается; у mapped-задач — через `partial_kwargs` |
 | `pod_mutation_hook` (scheduler) | Последний шаг перед созданием пода: команда DAG-а берётся из метабазы по `dag_id`, ServiceAccount, метка и `VAULT_KV_PREFIX` пода должны ей соответствовать, иначе под не создаётся |
-| RBAC Kubernetes | Поды создаёт только scheduler. У DAG processor, webserver и ServiceAccount команд прав на поды нет |
+| RBAC Kubernetes | Поды создаёт scheduler. В чарте 8.9.0 у scheduler, webserver и шаблона пода один ServiceAccount `airflow` с правами на поды (так в prod); у DAG processor и ServiceAccount команд прав нет |
 | NetworkPolicy | К Vault — только поды с `vault-client=true` |
 
 ### Структура секретов в Vault
@@ -131,11 +133,11 @@ Secrets / airflow /                    ← хранилище KV v2
 ```
 ┌────────────────── k3d-кластер vault-airflow (1 узел, 4 ГБ) ──────────────────┐
 │                                                                              │
-│ namespace airflow                                                            │
+│ namespace mdm-airflow (чарт airflow-helm 8.9.0, как в prod)                  │
 │   dag-processor   разбирает DAG-и; task_policy ставит executor_config        │
-│                   (без прав на поды)                                         │
+│                   (extraManifests; без прав на поды)                         │
 │   scheduler       создаёт поды задач; pod_mutation_hook — последняя проверка │
-│   webserver :8080, airflow-db (метабаза)       — Vault не видят              │
+│   web :8080, airflow-db (метабаза)             — Vault не видят              │
 │   под задачи mdm        SA airflow-worker-mdm        ─┐ vault-client=true    │
 │   под задачи ai_office  SA airflow-worker-ai-office  ─┤                      │
 │                                                       │ Kubernetes auth      │
@@ -155,13 +157,13 @@ Secrets / airflow /                    ← хранилище KV v2
 |---|---|
 | `scripts/k8s_up.sh`, `scripts/k8s_down.sh` | Поднять, остановить, удалить песочницу (кластер k3d, образ, Vault, Airflow). API кластера — порт 6550 (`K3D_API_PORT`) |
 | `k8s/vault/` | Vault (dev), его ServiceAccount для TokenReview, NetworkPolicy, Job `vault-init` |
-| `k8s/airflow/base.yaml` | Namespace `airflow`, ServiceAccount-ы команд, тома DAG-ов и логов, метабаза |
-| `k8s/airflow/values.yaml` | Values Helm-чарта Airflow 1.16.0: KubernetesExecutor, отдельный DAG processor, лимиты |
+| `k8s/airflow/base.yaml` | Namespace `mdm-airflow`, ServiceAccount-ы команд, тома DAG-ов и логов, метабаза |
+| `k8s/airflow/values.yaml` | Values Helm-чарта `airflow-stable/airflow` 8.9.0 (как в prod): KubernetesExecutor, DAG processor через `extraManifests`, лимиты |
 | `vault/init.sh` | Настройка Vault: аудит, KV `airflow/`, Kubernetes auth и роль `airflow-worker`, сущности команд, userpass `mdm_admin` и `ai_office_admin`, секреты |
 | `vault/policies/*.hcl` | Политики на все команды: `airflow-team` для подов задач (чтение), `airflow-team-admin` для людей (запись) |
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)` |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а → ServiceAccount, метки и папка Vault пода задачи; `pod_mutation_hook` |
-| `docker/airflow/` | Образ Airflow (+ модуль `vault_db`), роли и пользователи команд (`init.sh`) |
+| `docker/airflow/` | Образ Airflow 2.10.3 / Python 3.9 (+ модуль `vault_db`; версии ключевых пакетов — как в prod, копия его зависимостей — `bi_prod_requirements.txt`), admin, роли и пользователи команд (`init.sh`) |
 | `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`, пароль из Vault) и AS IS `mdm_as_is` (`as_is.py`, соединение `pg_bi_mdm` в метабазе) |
 | `dags/ai_office/` | `ai_office_to_be`: своя таблица и попытки достать пароль `mdm`, в том числе через `pod_override` (все должны провалиться) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
@@ -226,9 +228,9 @@ Docker Desktop не нужен, его можно не включать.
 `k8s_up.sh` печатает журнал `vault-init`, в нём должны быть строки:
 
 ```
-[vault-init] роль kubernetes/airflow-worker (namespace airflow)
-[vault-init] сущность team-mdm (team=mdm) ← kubernetes: airflow/airflow-worker-mdm
-[vault-init] сущность team-ai_office (team=ai_office) ← kubernetes: airflow/airflow-worker-ai-office
+[vault-init] роль kubernetes/airflow-worker (namespace mdm-airflow)
+[vault-init] сущность team-mdm (team=mdm) ← kubernetes: mdm-airflow/airflow-worker-mdm
+[vault-init] сущность team-ai_office (team=ai_office) ← kubernetes: mdm-airflow/airflow-worker-ai-office
 [vault-init] секрет записан: airflow/mdm/host.docker.internal/vault_test/mdm_reader
 [vault-init] секрет записан: airflow/ai_office/host.docker.internal/vault_test/ai_office_reader
 [vault-init] секрет записан: airflow/mdm/CLSBINDB02/bi_datamart_prod_01/svc_ddaa_owner
@@ -241,7 +243,7 @@ Docker Desktop не нужен, его можно не включать.
 
 После изменения `config/airflow_local_settings.py`, `lib/vault_db/` или
 `k8s/airflow/values.yaml` снова запустите `./scripts/k8s_up.sh`: он пересоберёт образ,
-обновит релиз Helm и перезапустит scheduler и DAG processor. DAG-и из `./dags`
+обновит релиз Helm и перезапустит scheduler, DAG processor и webserver. DAG-и из `./dags`
 подхватываются сами (папка смонтирована в кластер), логи задач пишутся в `./logs`.
 
 ### 3. Демо-DAG-и
@@ -274,7 +276,7 @@ DAG-и появляются в списке примерно через мину
 удобно выполнять в поде DAG processor (у него есть папка DAG-ов):
 
 ```bash
-A="kubectl -n airflow exec deploy/airflow-dag-processor -c dag-processor --"
+A="kubectl -n mdm-airflow exec deploy/airflow-dag-processor -c airflow-dag-processor --"
 ```
 
 #### TO BE: `mdm_to_be`
@@ -488,7 +490,7 @@ T=$(kubectl -n vault exec -it deploy/vault -- vault login -field=token -method=u
 1. `k8s/airflow/base.yaml`: ServiceAccount `airflow-worker-team-c` (без прав в Kubernetes).
 2. `vault/init.sh`: добавить `team_c:airflow-worker-team-c` в `TEAMS` — `vault-init`
    создаст сущность `team-team_c` (`metadata team=team_c`) с alias-ом
-   `airflow/airflow-worker-team-c` и администратора `team_c_admin`.
+   `mdm-airflow/airflow-worker-team-c` и администратора `team_c_admin`.
 3. `config/airflow_local_settings.py`: `"team_c": "airflow-worker-team-c"` в `TEAMS`.
 4. `docker/airflow/init.sh`: `team_c` в `TEAMS` (роль и пользователь в Airflow).
 5. Папка `dags/team_c/`, секреты в `airflow/team_c/...`.
@@ -510,11 +512,19 @@ T=$(kubectl -n vault exec -it deploy/vault -- vault login -field=token -method=u
 - **Код DAG-ов**: кто может положить файл в `dags/mdm/`, тот получает доступ к
   секретам mdm. Доступ к папкам DAG-ов (Git, CODEOWNERS, ревью) должен быть
   разделён по командам.
-- **Kubernetes RBAC**: кто может создать под в namespace `airflow` с ServiceAccount
+- **Kubernetes RBAC**: кто может создать под в namespace `mdm-airflow` с ServiceAccount
   `airflow-worker-mdm` в обход Airflow (через kubectl), тот получает секреты mdm.
   Создавать поды в этом namespace может только платформенная команда.
-- **`airflow-worker` из Helm-чарта** может создавать поды (так чарт настраивает
-  KubernetesExecutor). Поды задач его не получают — это проверяет `pod_mutation_hook`.
+- **ServiceAccount `airflow` из Helm-чарта 8.9.0** может создавать поды, и он общий у
+  scheduler, webserver и шаблона пода (так чарт настраивает KubernetesExecutor, так в
+  prod). Поды задач команд его не получают — это проверяет `pod_mutation_hook`; DAG-и
+  разбирает DAG processor без прав. Webserver код DAG-ов не выполняет, но права на поды у
+  него есть: отдельный ServiceAccount чарт 8.9.0 не поддерживает.
+- **Образ**: в prod базовый образ `registry.bi.group/mdm/airflow/airflow-ingestion-custom`
+  (OpenMetadata, Spark, Chrome и др.), в песочнице — официальный `apache/airflow:2.10.3-python3.9`
+  с теми же версиями `apache-airflow-providers-postgres`, `psycopg2-binary`, `SQLAlchemy`,
+  `pydantic`. В prod в `requirements.txt` нужно добавить `apache-airflow-providers-hashicorp`
+  (или `hvac`) для `vault_db`.
 - **Админы Airflow**: роль `Admin` даёт доступ ко всем DAG-ам и настройкам.
   Командам — командные роли, `Admin` — платформенной команде.
 

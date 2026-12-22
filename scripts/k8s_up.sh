@@ -10,8 +10,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CLUSTER=vault-airflow
-CHART_VERSION=1.16.0
-IMAGE=vault-airflow-sandbox:2.10.5
+# Как в prod (git.bi.group/mdm/airflow/airflow): чарт сообщества airflow-helm 8.9.0,
+# namespace mdm-airflow, релиз airflow, Airflow 2.10.3.
+CHART_VERSION=8.9.0
+NS=mdm-airflow
+IMAGE=vault-airflow-sandbox:2.10.3
 K="kubectl --context k3d-$CLUSTER"
 # Постоянный порт API кластера (иначе k3d выбирает случайный при создании). Слушает все
 # адреса компьютера, вход только по клиентскому сертификату из kubeconfig. С другого
@@ -94,27 +97,31 @@ setup_vault() {
 setup_airflow() {
   log "Airflow: метабаза и секреты"
   $K apply -f k8s/airflow/base.yaml >/dev/null
-  secret airflow airflow-db password="$AIRFLOW_DB_PASSWORD"
-  secret airflow airflow-metadata \
-    connection="postgresql://airflow:$AIRFLOW_DB_PASSWORD@airflow-db.airflow.svc:5432/airflow"
-  secret airflow airflow-fernet-key fernet-key="${AIRFLOW_FERNET_KEY:-}"
-  secret airflow airflow-webserver-secret-key webserver-secret-key="${AIRFLOW_WEBSERVER_SECRET_KEY:-change-me}"
-  $K -n airflow rollout status deploy/airflow-db --timeout=180s >/dev/null
+  secret $NS airflow-db password="$AIRFLOW_DB_PASSWORD"
+  # Строка подключения к метабазе — для разовых подов scripts/airflow_cli.sh (поды чарта
+  # собирают её сами из DATABASE_* и Secret airflow-db).
+  secret $NS airflow-metadata \
+    connection="postgresql://airflow:$AIRFLOW_DB_PASSWORD@airflow-db.$NS.svc:5432/airflow"
+  secret $NS airflow-fernet-key fernet-key="${AIRFLOW_FERNET_KEY:-}"
+  secret $NS airflow-webserver-secret-key webserver-secret-key="${AIRFLOW_WEBSERVER_SECRET_KEY:-change-me}"
+  $K -n $NS rollout status deploy/airflow-db --timeout=180s >/dev/null
 
-  log "Airflow: Helm-чарт $CHART_VERSION (несколько минут при первом запуске)"
-  helm repo add apache-airflow https://airflow.apache.org >/dev/null 2>&1 || true
-  helm --kube-context "k3d-$CLUSTER" upgrade --install airflow apache-airflow/airflow \
-    -n airflow --version "$CHART_VERSION" -f k8s/airflow/values.yaml \
-    --set-file airflowLocalSettings=config/airflow_local_settings.py \
-    --set webserver.defaultUser.password="${AIRFLOW_ADMIN_PASSWORD:-admin}" \
+  log "Airflow: Helm-чарт airflow-stable/airflow $CHART_VERSION (несколько минут при первом запуске)"
+  helm repo add airflow-stable https://airflow-helm.github.io/charts >/dev/null 2>&1 || true
+  helm repo update airflow-stable >/dev/null
+  helm --kube-context "k3d-$CLUSTER" upgrade --install airflow airflow-stable/airflow \
+    -n $NS --version "$CHART_VERSION" -f k8s/airflow/values.yaml \
+    --set-file airflow.localSettings.stringOverride=config/airflow_local_settings.py \
     --wait --timeout 15m >/dev/null
-  # Политика кластера и DAG-и читаются при старте: перезапуск подхватывает их изменения.
-  $K -n airflow rollout restart deploy/airflow-scheduler deploy/airflow-dag-processor >/dev/null
-  $K -n airflow rollout status deploy/airflow-scheduler --timeout=300s >/dev/null
+  # Политика кластера, образ и DAG-и читаются при старте: перезапуск подхватывает их изменения.
+  $K -n $NS rollout restart deploy/airflow-scheduler deploy/airflow-dag-processor deploy/airflow-web >/dev/null
+  $K -n $NS rollout status deploy/airflow-scheduler --timeout=300s >/dev/null
+  $K -n $NS rollout status deploy/airflow-dag-processor --timeout=300s >/dev/null
 
-  log "Airflow: роли и пользователи команд"
-  $K -n airflow exec -i deploy/airflow-scheduler -c scheduler -- \
-    env TEAM_PASSWORD="${AIRFLOW_TEAM_PASSWORD:-team}" bash -s < docker/airflow/init.sh
+  log "Airflow: admin, роли и пользователи команд"
+  $K -n $NS exec -i deploy/airflow-scheduler -c airflow-scheduler -- \
+    env ADMIN_PASSWORD="${AIRFLOW_ADMIN_PASSWORD:-admin}" TEAM_PASSWORD="${AIRFLOW_TEAM_PASSWORD:-team}" \
+    bash -s < docker/airflow/init.sh
 }
 
 case "${1:-all}" in

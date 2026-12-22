@@ -100,5 +100,5 @@ spec:
   ingress:
     - from:
         - podSelector: {}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: airflow}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: mdm-airflow}}
           podSelector: {matchLabels: {vault-client: "true"}}

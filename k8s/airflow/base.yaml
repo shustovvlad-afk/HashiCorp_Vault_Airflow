@@ -1,9 +1,9 @@
-# Песочница: то, что нужно Airflow до установки Helm-чарта (namespace airflow).
+# Песочница: то, что нужно Airflow до установки Helm-чарта (namespace mdm-airflow, как в prod).
 # Применяет scripts/k8s_up.sh. Секреты (метабаза, Fernet, webserver) он же создаёт из .env.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: airflow
+  name: mdm-airflow
 ---
 # ServiceAccount-ы подов задач команд. В Vault каждый привязан к сущности своей команды.
 # Прав в Kubernetes у них нет: под задачи не может создать другой под (в том числе
@@ -12,14 +12,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: airflow-worker-mdm
-  namespace: airflow
+  namespace: mdm-airflow
   labels: {airflow-team: mdm}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: airflow-worker-ai-office
-  namespace: airflow
+  namespace: mdm-airflow
   labels: {airflow-team: ai_office}
 ---
 # DAG-и: папка ./dags репозитория (k3d монтирует её в узел как /opt/sandbox/dags).
@@ -33,13 +33,13 @@ spec:
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
   hostPath: {path: /opt/sandbox/dags, type: Directory}
-  claimRef: {namespace: airflow, name: sandbox-dags}
+  claimRef: {namespace: mdm-airflow, name: sandbox-dags}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: sandbox-dags
-  namespace: airflow
+  namespace: mdm-airflow
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
@@ -58,13 +58,13 @@ spec:
   persistentVolumeReclaimPolicy: Retain
   storageClassName: ""
   hostPath: {path: /opt/sandbox/logs, type: Directory}
-  claimRef: {namespace: airflow, name: sandbox-logs}
+  claimRef: {namespace: mdm-airflow, name: sandbox-logs}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: sandbox-logs
-  namespace: airflow
+  namespace: mdm-airflow
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
@@ -76,7 +76,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: airflow-db
-  namespace: airflow
+  namespace: mdm-airflow
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: local-path
@@ -86,7 +86,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: airflow-db
-  namespace: airflow
+  namespace: mdm-airflow
 spec:
   replicas: 1
   strategy: {type: Recreate}
@@ -127,7 +127,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: airflow-db
-  namespace: airflow
+  namespace: mdm-airflow
 spec:
   selector: {app: airflow-db}
   ports:

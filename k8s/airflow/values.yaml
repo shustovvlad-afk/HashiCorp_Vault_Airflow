@@ -1,130 +1,221 @@
-# Песочница: values официального Helm-чарта apache-airflow/airflow 1.16.0 (Airflow 2.10.5).
+# Песочница: values Helm-чарта сообщества airflow-stable/airflow 8.9.0 (airflow-helm) — того
+# же, что в prod (git.bi.group/mdm/airflow/airflow, .gitlab-ci.yml: HELM_CHART_VERSION 8.9.0,
+# namespace mdm-airflow, релиз airflow). Values самого prod в репозитории нет (CI делает
+# helm upgrade --reuse-values), поэтому здесь — только то, что нужно песочнице.
 # Устанавливает scripts/k8s_up.sh:
-#   helm upgrade --install airflow apache-airflow/airflow -n airflow --version 1.16.0 \
-#     -f k8s/airflow/values.yaml --set-file airflowLocalSettings=config/airflow_local_settings.py ...
+#   helm upgrade --install airflow airflow-stable/airflow -n mdm-airflow --version 8.9.0 \
+#     -f k8s/airflow/values.yaml --set-file airflow.localSettings.stringOverride=config/airflow_local_settings.py
 #
 # KubernetesExecutor: каждая задача — отдельный под. Airflow о Vault не знает: secrets
-# backend не настроен. Переменные Vault получают только поды задач (workers.env), папку и
-# ServiceAccount команды подставляет политика кластера (config/airflow_local_settings.py).
-# Ресурсы урезаны под ноутбук (8 ГБ, рядом MS SQL).
+# backend не настроен. ServiceAccount, папку и VAULT_KV_PREFIX команды подставляет политика
+# кластера (config/airflow_local_settings.py).
+#
+# В чарте 8.9.0 у scheduler, webserver и подов задач (шаблон пода) один ServiceAccount
+# `airflow` с правами на поды, а отдельного DAG processor нет. DAG processor со своим
+# ServiceAccount без прав добавлен ниже через extraManifests, scheduler DAG-и не разбирает
+# (standalone_dag_processor). Ресурсы урезаны под ноутбук (8 ГБ, рядом MS SQL).
 
-executor: KubernetesExecutor
-airflowVersion: 2.10.5
-defaultAirflowTag: 2.10.5
-
-images:
-  airflow:
+airflow:
+  legacyCommands: false
+  image:
     repository: vault-airflow-sandbox
-    tag: 2.10.5
+    tag: "2.10.3"
     pullPolicy: Never          # образ импортирует в k3d scripts/k8s_up.sh
+  executor: KubernetesExecutor
 
-# Метабаза — свой Postgres из k8s/airflow/base.yaml; Secret-ы создаёт scripts/k8s_up.sh.
-postgresql: {enabled: false}
-data:
-  metadataSecretName: airflow-metadata
-fernetKeySecretName: airflow-fernet-key
-webserverSecretKeySecretName: airflow-webserver-secret-key
+  # Ключи не в values: пустые значения убирают их из Secret чарта, а extraEnv берёт их из
+  # Secret-ов, которые scripts/k8s_up.sh создаёт из .env.
+  fernetKey: ""
+  webserverSecretKey: ""
 
-redis: {enabled: false}
-statsd: {enabled: false}
-triggerer: {enabled: false}
-pgbouncer: {enabled: false}
-cleanup: {enabled: false}
+  # Конфиг Airflow — переменными окружения (так устроен чарт 8.9.0).
+  config:
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "2"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    # Маскирование секретов в логах и UI.
+    AIRFLOW__CORE__HIDE_SENSITIVE_VAR_CONN_FIELDS: "True"
+    AIRFLOW__CORE__SENSITIVE_VAR_CONN_NAMES: "token,jwt,conn_uri"
+    AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS: "False"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_POOL_SIZE: "2"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_MAX_OVERFLOW: "5"
+    # DAG-и разбирает отдельный DAG processor (extraManifests), а не scheduler: у scheduler
+    # есть права создавать поды, и код DAG-файла при разборе мог бы ими воспользоваться.
+    AIRFLOW__SCHEDULER__STANDALONE_DAG_PROCESSOR: "True"
+    AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "60"
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: "60"
+    AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+    AIRFLOW__WEBSERVER__WORKERS: "1"
+    # Без плановой перезагрузки gunicorn: иначе на время рестарта поднимается второй процесс.
+    AIRFLOW__WEBSERVER__WORKER_REFRESH_BATCH_SIZE: "0"
+    AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS: "True"
+    AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS_ON_FAILURE: "False"
+    AIRFLOW__KUBERNETES_EXECUTOR__WORKER_PODS_CREATION_BATCH_SIZE: "1"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.session
 
-migrateDatabaseJob:
-  useHelmHooks: false
-  resources:
-    limits: {cpu: "1", memory: 768Mi}
-createUserJob:
-  useHelmHooks: false
-  resources:
-    limits: {cpu: "1", memory: 768Mi}
+  # Пользователей (admin и команды) создаёт docker/airflow/init.sh: sync-users чарта —
+  # отдельный постоянный под.
+  users: []
 
-# Отдельный DAG processor: код DAG-файлов выполняется при разборе именно здесь, а не в
-# scheduler. У его ServiceAccount нет прав создавать поды, поэтому код DAG-а при разборе
-# не может создать под с ServiceAccount чужой команды. Права на поды есть только у
-# scheduler (их требует KubernetesExecutor).
-dagProcessor:
-  enabled: true
-  logGroomerSidecar: {enabled: false}
-  resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "1", memory: 640Mi}
-
-scheduler:
-  replicas: 1
-  logGroomerSidecar: {enabled: false}
-  resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "1", memory: 768Mi}
-
-webserver:
-  replicas: 1
-  defaultUser:
-    enabled: true
-    username: admin
-    role: Admin
-    firstName: admin
-    lastName: Sandbox
-    email: admin@example.com
-    # password — из .env (AIRFLOW_ADMIN_PASSWORD), передаёт scripts/k8s_up.sh
-  service:
-    type: NodePort
-    ports:
-      - name: airflow-ui
-        port: 8080
-        targetPort: 8080
-        nodePort: 30080       # http://localhost:8080 (проброшен k3d)
-  resources:
-    requests: {cpu: 100m, memory: 512Mi}
-    limits: {cpu: "1", memory: 1280Mi}   # 1Gi не хватало: gunicorn убивался по памяти (exit 137)
-
-# Поды задач (шаблон пода KubernetesExecutor).
-workers:
-  resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "1", memory: 512Mi}
-  # Общие для всех команд настройки vault_db. VAULT_KV_PREFIX и ServiceAccount команды
-  # подставляет политика кластера: DAG их изменить не может.
-  env:
+  # Попадает во все поды чарта, в том числе в поды задач (шаблон пода). VAULT_* нужны только
+  # vault_db в поде задачи; к Vault по сети пускают только поды с меткой vault-client=true.
+  extraEnv:
+    - name: AIRFLOW__CORE__FERNET_KEY
+      valueFrom: {secretKeyRef: {name: airflow-fernet-key, key: fernet-key}}
+    - name: AIRFLOW__WEBSERVER__SECRET_KEY
+      valueFrom: {secretKeyRef: {name: airflow-webserver-secret-key, key: webserver-secret-key}}
     - {name: VAULT_ADDR, value: "http://vault.vault.svc:8200"}
     - {name: VAULT_KV_MOUNT, value: airflow}
     - {name: VAULT_AUTH_METHOD, value: kubernetes}
     - {name: VAULT_AUTH_ROLE, value: airflow-worker}
 
+  initContainers:
+    checkDb:
+      resources:
+        limits: {cpu: "1", memory: 512Mi}
+    waitForDbMigrations:
+      resources:
+        limits: {cpu: "1", memory: 512Mi}
+    installPipPackages:
+      resources:
+        limits: {cpu: "1", memory: 512Mi}
+
+  # Поды задач (шаблон пода KubernetesExecutor).
+  kubernetesPodTemplate:
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 512Mi}
+
+  dbMigrations:
+    runAsJob: true             # по умолчанию — постоянный под
+    resources:
+      limits: {cpu: "1", memory: 768Mi}
+
+  sync:
+    resources:
+      limits: {cpu: "1", memory: 512Mi}
+
+scheduler:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 768Mi}
+  logCleanup: {enabled: false}
+
+web:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1280Mi}   # 1Gi не хватало: gunicorn убивался по памяти (exit 137)
+  service:
+    type: NodePort
+    externalPort: 8080
+    nodePort: {http: 30080}    # http://localhost:8080 (проброшен k3d)
+
+workers: {enabled: false}      # Celery-воркеры не нужны: KubernetesExecutor
+triggerer: {enabled: false}
+flower: {enabled: false}
+redis: {enabled: false}
+pgbouncer: {enabled: false}
+
 dags:
   persistence:
     enabled: true
     existingClaim: sandbox-dags
+    accessMode: ReadOnlyMany   # монтируется только для чтения
 logs:
   persistence:
     enabled: true
     existingClaim: sandbox-logs
 
-config:
-  core:
-    parallelism: 2
-    max_active_tasks_per_dag: 2
-    load_examples: "False"
-    dags_are_paused_at_creation: "True"
-    # Маскирование секретов в логах и UI.
-    hide_sensitive_var_conn_fields: "True"
-    sensitive_var_conn_names: "token,jwt,conn_uri"
-  database:
-    load_default_connections: "False"
-    sql_alchemy_pool_size: 2
-    sql_alchemy_max_overflow: 5
-  scheduler:
-    min_file_process_interval: 60
-    dag_dir_list_interval: 60
-    parsing_processes: 1
-  webserver:
-    workers: 1
-    # Без плановой перезагрузки gunicorn: иначе на время рестарта поднимается второй процесс.
-    worker_refresh_batch_size: 0
-  kubernetes_executor:
-    delete_worker_pods: "True"
-    delete_worker_pods_on_failure: "False"
-    worker_pods_creation_batch_size: 1
-  api:
-    auth_backends: airflow.api.auth.backend.session
+rbac:
+  create: true
+  events: true
+  secrets: false
+serviceAccount:
+  create: true                 # ServiceAccount airflow: scheduler, webserver, шаблон пода
+
+# Метабаза — свой Postgres из k8s/airflow/base.yaml; пароль — Secret airflow-db.
+postgresql: {enabled: false}
+externalDatabase:
+  type: postgres
+  host: airflow-db.mdm-airflow.svc
+  port: 5432
+  database: airflow
+  user: airflow
+  passwordSecret: airflow-db
+  passwordSecretKey: password
+
+# DAG processor: в чарте 8.9.0 его нет. Тот же образ, окружение, тома и
+# airflow_local_settings.py, что у scheduler (шаблоны чарта), но свой ServiceAccount без
+# прав в Kubernetes и без смонтированного токена.
+extraManifests:
+  - |
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: {{ include "airflow.fullname" . }}-dag-processor
+      labels:
+        app: {{ include "airflow.labels.app" . }}
+        component: dag-processor
+        release: {{ .Release.Name }}
+    automountServiceAccountToken: false
+  - |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: {{ include "airflow.fullname" . }}-dag-processor
+      labels:
+        app: {{ include "airflow.labels.app" . }}
+        component: dag-processor
+        release: {{ .Release.Name }}
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: {{ include "airflow.labels.app" . }}
+          component: dag-processor
+          release: {{ .Release.Name }}
+      template:
+        metadata:
+          labels:
+            app: {{ include "airflow.labels.app" . }}
+            component: dag-processor
+            release: {{ .Release.Name }}
+        spec:
+          serviceAccountName: {{ include "airflow.fullname" . }}-dag-processor
+          automountServiceAccountToken: false
+          securityContext:
+            fsGroup: 0
+          initContainers:
+            {{- include "airflow.init_container.check_db" (dict "Release" .Release "Values" .Values "volumeMounts" (include "airflow.volumeMounts" (dict "Release" .Release "Values" .Values))) | indent 8 }}
+            {{- include "airflow.init_container.wait_for_db_migrations" (dict "Release" .Release "Values" .Values "volumeMounts" (include "airflow.volumeMounts" (dict "Release" .Release "Values" .Values))) | indent 8 }}
+          containers:
+            - name: airflow-dag-processor
+              {{- include "airflow.image" . | indent 10 }}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 640Mi}
+              envFrom:
+                {{- include "airflow.envFrom" . | indent 12 }}
+              env:
+                {{- include "airflow.env" . | indent 12 }}
+              command:
+                {{- include "airflow.command" . | indent 12 }}
+              args: ["bash", "-c", "exec airflow dag-processor"]
+              livenessProbe:
+                initialDelaySeconds: 60
+                periodSeconds: 60
+                timeoutSeconds: 60
+                failureThreshold: 5
+                exec:
+                  command:
+                    {{- include "airflow.command" . | indent 16 }}
+                    - "bash"
+                    - "-c"
+                    - "exec airflow jobs check --job-type DagProcessorJob --local"
+              volumeMounts:
+                {{- include "airflow.volumeMounts" (dict "Release" .Release "Values" .Values) | indent 12 }}
+          volumes:
+            {{- include "airflow.volumes" (dict "Release" .Release "Values" .Values) | indent 8 }}

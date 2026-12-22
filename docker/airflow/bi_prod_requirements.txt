@@ -49,3 +49,4 @@ pychrome==0.2.4
 psutil>=5.4.8
 xlsxwriter>=3.0.5
 ruamel.yaml>=0.18,<0.19
+xpress9==0.3.9

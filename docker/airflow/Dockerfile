@@ -1,4 +1,8 @@
-FROM apache/airflow:2.10.5-python3.11
+# Как в prod (git.bi.group/mdm/airflow/airflow): Airflow 2.10.3 на Python 3.9.
+# Базовый образ prod (registry.bi.group/.../airflow-ingestion-custom) из песочницы недоступен
+# и тяжёл для ноутбука, поэтому берётся официальный образ той же версии Airflow и Python,
+# а версии пакетов, важных для vault_db, закреплены как в prod (docker/airflow/requirements.txt).
+FROM apache/airflow:2.10.3-python3.9
 
 # Только для песочницы: mc, чтобы смотреть файлы в поде (af dag → mc). В prod не нужен.
 USER root
@@ -7,13 +11,17 @@ RUN apt-get update \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 USER airflow
 
-# Зависимости — в docker/airflow/requirements.txt. apache-airflow закреплён на версии
-# базового образа, чтобы pip его не обновил; остальные версии берутся из constraints.
+# Остальные версии — из constraints Airflow 2.10.3; строки пакетов, которые закреплены в
+# requirements.txt по prod, из constraints убираются, иначе pip откажется ставить.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --chown=airflow:root docker/airflow/requirements.txt /requirements.txt
-RUN pip install --no-cache-dir \
-      "apache-airflow==${AIRFLOW_VERSION}" \
-      -r /requirements.txt \
-      --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.11.txt"
+RUN curl -fsSL -o /tmp/constraints.txt \
+      "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.9.txt" \
+ && pinned=$(sed -n 's/^\([A-Za-z0-9_.-]*\)==.*/\1/p' /requirements.txt | tr '_' '-' | paste -sd'|') \
+ && grep -viE "^(${pinned//-/[-_]})==" /tmp/constraints.txt > /tmp/constraints-free.txt \
+ && pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" -r /requirements.txt \
+      --constraint /tmp/constraints-free.txt \
+ && rm -f /tmp/constraints*.txt
 
 # Модуль vault_db: DAG получает подключение к базе, пароль берётся из Vault.
 COPY --chown=airflow:root lib/ /opt/airflow/lib/

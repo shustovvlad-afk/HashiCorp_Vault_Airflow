@@ -1,10 +1,17 @@
 # Python-зависимости образа Airflow (docker/airflow/Dockerfile).
-# Версии фиксирует constraints-файл Airflow, поэтому здесь они не указаны.
+# Версии с == — как в prod (docker/airflow/bi_prod_requirements.txt, копия requirements.txt
+# из git.bi.group/mdm/airflow/airflow); остальные фиксирует constraints-файл Airflow 2.10.3.
 # После изменения пересоберите образ и обновите кластер: ./scripts/k8s_up.sh
 
-# hvac — клиент Vault для lib/vault_db. Приходит с провайдером hashicorp (есть в базовом образе).
+# PostgresHook для vault_db.postgres_hook и драйвер — версии prod.
+apache-airflow-providers-postgres==5.10.2
+psycopg2-binary==2.9.9
+SQLAlchemy==1.4.54
+pydantic==2.7.0
+pydantic_core==2.18.1
+# hvac — клиент Vault для lib/vault_db. Приходит с провайдером hashicorp. В prod его нет:
+# провайдер (или hvac) нужно добавить в requirements.txt prod.
 apache-airflow-providers-hashicorp
-# PostgresHook для vault_db.postgres_hook. Уже есть в базовом образе.
-apache-airflow-providers-postgres
-# KubernetesExecutor и pod_mutation_hook (config/airflow_local_settings.py). Уже есть в базовом образе.
+# KubernetesExecutor и pod_mutation_hook (config/airflow_local_settings.py). В prod приходит
+# с базовым образом.
 apache-airflow-providers-cncf-kubernetes
