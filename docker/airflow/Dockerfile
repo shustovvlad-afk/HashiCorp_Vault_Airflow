@@ -1,7 +1,4 @@
 # Airflow 2.8.4 на Python 3.9 (в prod, git.bi.group/mdm/airflow/airflow, — 2.10.3 на Python 3.9).
-# Базовый образ prod (registry.bi.group/.../airflow-ingestion-custom) из песочницы недоступен
-# и тяжёл для ноутбука, поэтому берётся официальный образ Airflow на том же Python,
-# а версии пакетов, важных для vault_db, закреплены как в prod (docker/airflow/requirements.txt).
 FROM apache/airflow:2.8.4-python3.9
 
 # Только для песочницы: mc, чтобы смотреть файлы в поде (af dag → mc). В prod не нужен.
