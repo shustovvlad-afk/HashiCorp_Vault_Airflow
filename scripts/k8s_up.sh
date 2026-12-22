@@ -112,11 +112,16 @@ setup_airflow() {
   helm --kube-context "k3d-$CLUSTER" upgrade --install airflow airflow-stable/airflow \
     -n $NS --version "$CHART_VERSION" -f k8s/airflow/values.yaml \
     --set-file airflow.localSettings.stringOverride=config/airflow_local_settings.py \
-    --wait --timeout 15m >/dev/null
+    --timeout 15m >/dev/null
+  # Без --wait: миграции метабазы идут Job-ом-хуком post-install/post-upgrade
+  # (dbMigrations.runAsJob), а с --wait helm ждёт готовности деплойментов до хуков, поды
+  # ждут миграций — взаимоблокировка при установке с нуля (предупреждение в values чарта
+  # 8.9.0). Хук helm дожидается и без --wait, готовность подов проверяет rollout status.
   # Политика кластера, образ и DAG-и читаются при старте: перезапуск подхватывает их изменения.
   $K -n $NS rollout restart deploy/airflow-scheduler deploy/airflow-dag-processor deploy/airflow-web >/dev/null
   $K -n $NS rollout status deploy/airflow-scheduler --timeout=300s >/dev/null
   $K -n $NS rollout status deploy/airflow-dag-processor --timeout=300s >/dev/null
+  $K -n $NS rollout status deploy/airflow-web --timeout=300s >/dev/null
 
   log "Airflow: admin, роли и пользователи команд"
   $K -n $NS exec -i deploy/airflow-scheduler -c airflow-scheduler -- \

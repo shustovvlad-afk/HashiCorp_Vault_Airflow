@@ -163,7 +163,7 @@ Secrets / airflow /                    ← хранилище KV v2
 | `vault/policies/*.hcl` | Политики на все команды: `airflow-team` для подов задач (чтение), `airflow-team-admin` для людей (запись) |
 | `lib/vault_db/` | Модуль для DAG-ов: `postgres_hook(server, database, login)` |
 | `config/airflow_local_settings.py` | Политика кластера: папка DAG-а → ServiceAccount, метки и папка Vault пода задачи; `pod_mutation_hook` |
-| `docker/airflow/` | Образ Airflow 2.10.3 / Python 3.9 (+ модуль `vault_db`; версии ключевых пакетов — как в prod, копия его зависимостей — `bi_prod_requirements.txt`), admin, роли и пользователи команд (`init.sh`) |
+| `docker/airflow/` | Образ Airflow 2.8.4 / Python 3.9, в prod — 2.10.3 (+ модуль `vault_db`; версии ключевых пакетов — как в prod, копия его зависимостей — `bi_prod_requirements.txt`), admin, роли и пользователи команд (`init.sh`) |
 | `dags/mdm/` | TO BE `mdm_to_be` (`to_be.py`, пароль из Vault) и AS IS `mdm_as_is` (`as_is.py`, соединение `pg_bi_mdm` в метабазе) |
 | `dags/ai_office/` | `ai_office_to_be`: своя таблица и попытки достать пароль `mdm`, в том числе через `pod_override` (все должны провалиться) |
 | `scripts/check_sandbox.sh` | Проверка критериев готовности |
