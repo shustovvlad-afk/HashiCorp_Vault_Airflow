@@ -46,20 +46,31 @@ spec:
       labels: {app: vault}
     spec:
       serviceAccountName: vault
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: vault
           image: hashicorp/vault:1.18
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           # Dev-режим: in-memory, авто-unseal. Только для песочницы!
           # После перезапуска пода Vault пустой: снова запустите Job vault-init (scripts/k8s_up.sh).
-          args: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+          # Запуск напрямую: entrypoint образа меняет владельцев файлов и capabilities.
+          # Dev-токен не сохраняется в домашний каталог при read-only root filesystem.
+          command: ["vault"]
+          args: ["server", "-dev", "-dev-no-store-token", "-dev-listen-address=0.0.0.0:8200"]
           env:
             - name: VAULT_DEV_ROOT_TOKEN_ID
               valueFrom: {secretKeyRef: {name: vault-root, key: token}}
             - name: VAULT_ADDR
               value: http://127.0.0.1:8200
-            - name: SKIP_SETCAP
-              value: "true"
           ports:
             - {name: http, containerPort: 8200}
           readinessProbe:
