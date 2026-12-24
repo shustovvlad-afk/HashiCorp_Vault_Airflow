@@ -15,6 +15,7 @@ CLUSTER=vault-airflow
 CHART_VERSION=8.9.0
 NS=mdm-airflow
 IMAGE=vault-airflow-sandbox:2.8.4
+POSTGRES_IMAGE=vault-airflow-postgres:16-alpine
 K="kubectl --context k3d-$CLUSTER"
 # Постоянный порт API кластера (иначе k3d выбирает случайный при создании). Слушает все
 # адреса компьютера, вход только по клиентскому сертификату из kubeconfig. С другого
@@ -66,7 +67,8 @@ setup_cluster() {
   fi
   log "образы"
   docker build -q -f docker/airflow/Dockerfile -t "$IMAGE" . >/dev/null
-  for img in "$IMAGE" postgres:16-alpine docker.io/hashicorp/vault:1.18; do import_image "$img"; done
+  docker build -q -f docker/postgres/Dockerfile -t "$POSTGRES_IMAGE" . >/dev/null
+  for img in "$IMAGE" "$POSTGRES_IMAGE" docker.io/hashicorp/vault:1.18; do import_image "$img"; done
 }
 
 setup_vault() {

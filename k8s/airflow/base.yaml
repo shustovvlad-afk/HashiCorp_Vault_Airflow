@@ -99,14 +99,14 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        # postgres:16-alpine uses UID/GID 70; retain ownership of existing PGDATA.
-        runAsUser: 70
-        runAsGroup: 70
-        fsGroup: 70
+        # Existing volumes require the one-time ownership migration in README.
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: vault-airflow-postgres:16-alpine
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
