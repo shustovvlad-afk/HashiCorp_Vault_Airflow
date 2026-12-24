@@ -97,10 +97,21 @@ spec:
       labels: {app: airflow-db}
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # postgres:16-alpine uses UID/GID 70; retain ownership of existing PGDATA.
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: postgres
           image: postgres:16-alpine
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           args: ["-c", "shared_buffers=32MB", "-c", "max_connections=60",
                  "-c", "work_mem=2MB", "-c", "maintenance_work_mem=16MB"]
           env:
@@ -116,12 +127,18 @@ spec:
             periodSeconds: 5
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: 500m, memory: 256Mi}
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: airflow-db}
+        - name: run
+          emptyDir: {sizeLimit: 16Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: v1
 kind: Service
