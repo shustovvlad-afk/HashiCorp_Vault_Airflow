@@ -7,37 +7,37 @@
         <mxCell id="vault" value="&lt;b&gt;HashiCorp Vault&lt;/b&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontSize=14;verticalAlign=top;align=center;" vertex="1" parent="1">
           <mxGeometry x="220" y="20" width="520" height="350" as="geometry" />
         </mxCell>
-        <mxCell id="kv" value="&lt;b&gt;KV v2 airflow/&lt;/b&gt;&lt;br&gt;&amp;lt;команда&amp;gt;/&amp;lt;сервер&amp;gt;/&amp;lt;база&amp;gt;/&amp;lt;учётка&amp;gt;&lt;br&gt;поля: password, port, conn_type" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="kv" value="&lt;b&gt;KV v2 airflow/ — prod/mdm/&lt;/b&gt;&lt;br&gt;mdm-superapp · aioffice-superapp · mdm-datamart&lt;br&gt;host, database, login, password, port, conn_type" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="240" y="55" width="480" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="policy" value="политика &lt;b&gt;airflow-team&lt;/b&gt; (одна на все команды):&lt;br&gt;чтение airflow/{{identity.entity.metadata.team}}/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="policy" value="&lt;b&gt;airflow-team&lt;/b&gt;: read&lt;br&gt;airflow/data/{{identity.entity.metadata.secret_prefix}}-*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="240" y="135" width="480" height="45" as="geometry" />
         </mxCell>
-        <mxCell id="entities" value="&lt;b&gt;Сущности команд&lt;/b&gt;: team-mdm (team=mdm) ← SA airflow-worker-mdm;&lt;br&gt;team-ai_office (team=ai_office) ← SA airflow-worker-ai-office" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="entities" value="&lt;b&gt;metadata.secret_prefix&lt;/b&gt;&lt;br&gt;team-mdm: prod/mdm/mdm · team-ai_office: prod/mdm/aioffice" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="240" y="190" width="480" height="45" as="geometry" />
         </mxCell>
-        <mxCell id="audit" value="Audit device: audit.log" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="audit" value="Audit: audit.log (emptyDir)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="240" y="245" width="230" height="30" as="geometry" />
         </mxCell>
-        <mxCell id="netpol" value="NetworkPolicy: только поды с vault-client=true" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="netpol" value="Сеть: namespace vault; mdm-airflow&lt;br&gt;с vault-client=true" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="480" y="245" width="240" height="30" as="geometry" />
         </mxCell>
-        <mxCell id="auth" value="&lt;b&gt;Kubernetes auth, роль airflow-worker&lt;/b&gt; (одна на все команды), namespace airflow&lt;br&gt;4) проверяет токен SA в Kubernetes (TokenReview),&lt;br&gt;по SA находит сущность команды и её политику; токен Vault 15 мин (макс. 1 ч)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="auth" value="&lt;b&gt;Kubernetes auth — общая роль airflow-worker&lt;/b&gt;&lt;br&gt;namespace mdm-airflow; TokenReview → сущность команды&lt;br&gt;токен Vault 15 мин, максимум 1 час" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="240" y="285" width="480" height="70" as="geometry" />
         </mxCell>
         <mxCell id="admin" value="&lt;b&gt;Администраторы секретов&lt;br&gt;команд&lt;/b&gt;&lt;br&gt;политика airflow-team-admin:&lt;br&gt;заводят и меняют секреты&lt;br&gt;только своей команды" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="780" y="45" width="200" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="deny" value="Под ai_office запрашивает&lt;br&gt;airflow/mdm/* → &lt;b&gt;403 Forbidden&lt;/b&gt;&lt;br&gt;&lt;br&gt;pod_override с SA другой&lt;br&gt;команды → отбрасывается" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontColor=#b85450;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="deny" value="ai_office → mdm-*:&lt;br&gt;&lt;b&gt;403 Forbidden&lt;/b&gt;&lt;br&gt;Чужой SA через pod_override&lt;br&gt;не применяется" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b85450;fontColor=#b85450;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="780" y="160" width="200" height="95" as="geometry" />
         </mxCell>
         <mxCell id="note_sa" value="Секретов для входа&lt;br&gt;в Vault на подах нет:&lt;br&gt;токен ServiceAccount&lt;br&gt;выдаёт и обновляет&lt;br&gt;Kubernetes (шаг 2)" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="20" y="250" width="180" height="85" as="geometry" />
         </mxCell>
-        <mxCell id="pod_mdm" value="&lt;b&gt;Под задачи mdm&lt;/b&gt;&lt;br&gt;DAG из dags/mdm/&lt;br&gt;метка vault-client=true&lt;br&gt;SA airflow-worker-mdm&lt;br&gt;VAULT_KV_PREFIX=mdm&lt;br&gt;postgres_hook(server, database, login)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="pod_mdm" value="&lt;b&gt;Задача mdm — dags/mdm/&lt;/b&gt;&lt;br&gt;vault-client=true&lt;br&gt;SA airflow-worker-mdm&lt;br&gt;VAULT_KV_PREFIX=prod/mdm/mdm&lt;br&gt;postgres_hook(..., secret_name=&quot;superapp&quot;)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="220" y="430" width="250" height="125" as="geometry" />
         </mxCell>
-        <mxCell id="pod_ai" value="&lt;b&gt;Под задачи ai_office&lt;/b&gt;&lt;br&gt;DAG из dags/ai_office/&lt;br&gt;метка vault-client=true&lt;br&gt;SA airflow-worker-ai-office&lt;br&gt;VAULT_KV_PREFIX=ai_office&lt;br&gt;postgres_hook(server, database, login)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="pod_ai" value="&lt;b&gt;Задача ai_office — dags/ai_office/&lt;/b&gt;&lt;br&gt;vault-client=true&lt;br&gt;SA airflow-worker-ai-office&lt;br&gt;VAULT_KV_PREFIX=prod/mdm/aioffice&lt;br&gt;postgres_hook(..., secret_name=&quot;superapp&quot;)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="490" y="430" width="250" height="125" as="geometry" />
         </mxCell>
         <mxCell id="pg_mdm" value="PostgreSQL&lt;br&gt;учётка mdm" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=12;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
@@ -46,25 +46,25 @@
         <mxCell id="pg_ai" value="PostgreSQL&lt;br&gt;учётка ai_office" style="shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=12;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="810" y="440" width="170" height="90" as="geometry" />
         </mxCell>
-        <mxCell id="scheduler" value="&lt;b&gt;scheduler&lt;/b&gt; (KubernetesExecutor): создаёт поды задач&lt;br&gt;pod_mutation_hook: SA, метка и VAULT_KV_PREFIX пода&lt;br&gt;= команда DAG-а из метабазы, иначе под не создаётся" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="scheduler" value="&lt;b&gt;scheduler — KubernetesExecutor; SA airflow&lt;/b&gt;&lt;br&gt;Создаёт поды. pod_mutation_hook сверяет SA, метку&lt;br&gt;и VAULT_KV_PREFIX с командой DAG-а из метабазы" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="220" y="770" width="520" height="80" as="geometry" />
         </mxCell>
         <mxCell id="dagproc" value="&lt;b&gt;DAG processor&lt;/b&gt; (без прав на поды): разбирает DAG-и&lt;br&gt;dag_policy: DAG только в dags/&amp;lt;команда&amp;gt;/&lt;br&gt;task_policy: executor_config заменяется целиком → SA&lt;br&gt;airflow-worker-&amp;lt;команда&amp;gt;, vault-client=true, VAULT_KV_PREFIX;&lt;br&gt;pod_override из DAG-а отбрасывается &lt;i&gt;(airflow_local_settings.py)&lt;/i&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="220" y="890" width="520" height="105" as="geometry" />
         </mxCell>
-        <mxCell id="webserver" value="&lt;b&gt;webserver&lt;/b&gt;&lt;br&gt;роли команд: только свои DAG-и,&lt;br&gt;без Connections и Variables" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="webserver" value="&lt;b&gt;webserver&lt;/b&gt;&lt;br&gt;Общий со scheduler SA airflow&lt;br&gt;&lt;b&gt;имеет права на поды&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="780" y="770" width="200" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="note_af" value="Webserver, scheduler&lt;br&gt;и DAG processor не входят&lt;br&gt;в Vault (NetworkPolicy).&lt;br&gt;Паролей и соединений&lt;br&gt;в Airflow нет" style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="note_af" value="TO BE: пароль вне метабазы.&lt;br&gt;AS IS pg_bi_mdm сохранён.&lt;br&gt;Общая метабаза —&lt;br&gt;ограничение изоляции.&lt;br&gt;Vault — dev, данные в памяти." style="shape=note;size=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="20" y="770" width="180" height="95" as="geometry" />
         </mxCell>
-        <mxCell id="e_mdm_vault" value="3) вход по токену SA,&lt;br&gt;5) чтение airflow/mdm/..." style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_mdm_vault" value="3) Kubernetes auth&lt;br&gt;5) prod/mdm/mdm-superapp" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="345" y="430" as="sourcePoint" />
             <mxPoint x="345" y="370" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e_ai_vault" value="3) вход по токену SA,&lt;br&gt;5) чтение airflow/ai_office/..." style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
+        <mxCell id="e_ai_vault" value="3) Kubernetes auth&lt;br&gt;5) prod/mdm/aioffice-superapp" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="615" y="430" as="sourcePoint" />
             <mxPoint x="615" y="370" as="targetPoint" />

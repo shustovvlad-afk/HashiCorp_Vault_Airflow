@@ -196,22 +196,22 @@
             <mxPoint x="400" y="304" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e14" value="6. подлинный, SA airflow/airflow-worker-mdm" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
+        <mxCell id="e14" value="6. SA mdm-airflow/airflow-worker-mdm" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="400" y="342" as="sourcePoint" />
             <mxPoint x="930" y="342" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="v15" value="7. SA → сущность team-mdm → политика airflow-team: только airflow/mdm/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="v15" value="7. SA → team-mdm&lt;br&gt;secret_prefix=prod/mdm/mdm" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="815.0" y="362" width="230" height="34" as="geometry" />
         </mxCell>
-        <mxCell id="e16" value="8. токен Vault (team=mdm, 15 мин)" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
+        <mxCell id="e16" value="8. токен Vault, TTL 15 мин" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="930" y="424" as="sourcePoint" />
             <mxPoint x="570" y="424" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e17" value="9. чтение airflow/mdm/&amp;lt;сервер&amp;gt;/&amp;lt;база&amp;gt;/&amp;lt;учётка&amp;gt;" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;" edge="1" parent="1">
+        <mxCell id="e17" value="9. airflow/prod/mdm/mdm-superapp" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="570" y="462" as="sourcePoint" />
             <mxPoint x="930" y="462" as="targetPoint" />
@@ -262,22 +262,22 @@
             <mxPoint x="400" y="770" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e26" value="6. подлинный, SA airflow/airflow-worker-ai-office" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
+        <mxCell id="e26" value="6. SA mdm-airflow/airflow-worker-ai-office" style="endArrow=block;endFill=1;html=1;strokeColor=#6c8ebf;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="400" y="808" as="sourcePoint" />
             <mxPoint x="930" y="808" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="v27" value="7. SA → сущность team-ai_office → только airflow/ai_office/*" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="v27" value="7. SA → team-ai_office&lt;br&gt;secret_prefix=prod/mdm/aioffice" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="815.0" y="828" width="230" height="34" as="geometry" />
         </mxCell>
-        <mxCell id="e28" value="8. токен Vault (team=ai_office)" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
+        <mxCell id="e28" value="8. токен Vault, TTL 15 мин" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;dashed=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="930" y="890" as="sourcePoint" />
             <mxPoint x="750" y="890" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e29" value="9. чтение airflow/mdm/... (чужой секрет)" style="endArrow=block;endFill=1;html=1;strokeColor=#b85450;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;fontColor=#b85450;" edge="1" parent="1">
+        <mxCell id="e29" value="9. Чужой mdm-superapp" style="endArrow=block;endFill=1;html=1;strokeColor=#b85450;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;fontColor=#b85450;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="750" y="928" as="sourcePoint" />
             <mxPoint x="930" y="928" as="targetPoint" />
@@ -289,7 +289,7 @@
             <mxPoint x="750" y="966" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e31" value="9. чтение airflow/ai_office/..." style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;" edge="1" parent="1">
+        <mxCell id="e31" value="9. Свой aioffice-superapp" style="endArrow=block;endFill=1;html=1;strokeColor=#82b366;strokeWidth=1.5;fontSize=11;labelBackgroundColor=#ffffff;labelAbove=1;" edge="1" parent="1">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="750" y="1004" as="sourcePoint" />
             <mxPoint x="930" y="1004" as="targetPoint" />
