@@ -23,3 +23,9 @@ RUN curl -fsSL -o /tmp/constraints.txt \
 # Модуль vault_db: DAG получает подключение к базе, пароль берётся из Vault.
 COPY --chown=airflow:root lib/ /opt/airflow/lib/
 ENV PYTHONPATH=/opt/airflow/lib
+
+# Общая проверка доступности метабазы для запуска в Docker.
+# Kubernetes использует собственные probes для компонентов Airflow.
+# Вывод скрыт: ошибки подключения не должны попадать в Docker health log.
+HEALTHCHECK --interval=60s --timeout=30s --start-period=60s --retries=3 \
+    CMD airflow db check >/dev/null 2>&1 || exit 1
