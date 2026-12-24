@@ -1,0 +1,106 @@
+# Optional sandbox demo only. Never apply this RBAC to production as-is.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: airflow-ai-vault-test
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-office-isolated
+  namespace: airflow-ai-vault-test
+automountServiceAccountToken: true
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dns-and-vault-only
+  namespace: airflow-ai-vault-test
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: vault}
+          podSelector:
+            matchLabels: {app: vault}
+      ports: [{protocol: TCP, port: 8200}]
+---
+# Admission restricted rejects privileged/hostNetwork/hostPath pods. No Secrets
+# or privileged ServiceAccounts may be added to this disposable namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: demo-pod-launcher
+  namespace: airflow-ai-vault-test
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+# Explicit demo compromise: ALL tasks with the AI Office SA gain these namespace-only
+# permissions, not just the named DAG. Existing namespace mdm-airflow is unchanged.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: demo-ai-office-launcher
+  namespace: airflow-ai-vault-test
+subjects:
+  - kind: ServiceAccount
+    name: airflow-worker-ai-office
+    namespace: mdm-airflow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: demo-pod-launcher
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: demo-budget
+  namespace: airflow-ai-vault-test
+spec:
+  hard:
+    pods: "2"
+    requests.cpu: 100m
+    requests.memory: 128Mi
+    limits.cpu: 200m
+    limits.memory: 128Mi
+
+---
+# Additional scoped ingress; existing Vault policy is unchanged.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolated-ai-vault-test
+  namespace: vault
+spec:
+  podSelector:
+    matchLabels: {app: vault}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: airflow-ai-vault-test}
+          podSelector:
+            matchLabels: {isolated-vault-client: "true"}
+      ports: [{protocol: TCP, port: 8200}]
