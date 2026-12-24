@@ -16,10 +16,19 @@ spec:
     spec:
       restartPolicy: OnFailure
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: vault-init
           image: hashicorp/vault:1.18
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           command: ["/bin/sh", "/vault-init/init.sh"]
           env:
             - name: VAULT_ADDR
@@ -30,6 +39,7 @@ spec:
             - {name: files, mountPath: /vault-init/init.sh, subPath: init.sh}
             - {name: policies, mountPath: /vault-init/policies}
           resources:
+            requests: {cpu: 50m, memory: 128Mi}
             # Меньше нельзя: бинарник vault большой, при 64m CLI зависает.
             limits: {cpu: 500m, memory: 256Mi}
       volumes:

@@ -1,3 +1,6 @@
 *
 !lib/
 !docker/airflow/requirements.txt
+
+# Local SSH keys
+/keys/
