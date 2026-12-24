@@ -2,7 +2,7 @@
 
 Каждая задача выполняется в своём поде. В Vault под входит по токену своего
 ServiceAccount, а Vault по ServiceAccount определяет команду (сущность ``team-<команда>``)
-и пускает только в ``airflow/<команда>/*``. Поэтому всё сводится к одному: под задачи
+и пускает только в ``airflow/<metadata.secret_prefix>-*``. Поэтому всё сводится к одному: под задачи
 DAG-а команды должен получить ServiceAccount именно этой команды.
 
 Команда — первая папка внутри ``[core] dags_folder``: ``dags/<команда>/...``. Путь берётся
@@ -57,6 +57,7 @@ TEAMS = {
     "ai_office": "airflow-worker-ai-office",
 }
 TEAM_LABEL = "airflow-team"
+VAULT_PREFIXES = {"mdm": "prod/mdm/mdm", "ai_office": "prod/mdm/aioffice"}
 VAULT_LABEL = "vault-client"  # NetworkPolicy пускает к Vault только поды с этой меткой
 
 
@@ -85,7 +86,7 @@ def _executor_config(team: str) -> dict:
                 containers=[
                     k8s.V1Container(
                         name="base",
-                        env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value=team)],
+                        env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value=VAULT_PREFIXES[team])],
                     )
                 ],
             ),
@@ -169,7 +170,7 @@ def pod_mutation_hook(pod):
             problems.append(f"ServiceAccount {sa}, а нужен {TEAMS[team]}")
         if labels.get(TEAM_LABEL) != team:
             problems.append(f"метка {TEAM_LABEL}={labels.get(TEAM_LABEL)}")
-        if env.get("VAULT_KV_PREFIX") != team:
+        if env.get("VAULT_KV_PREFIX") != VAULT_PREFIXES[team]:
             problems.append(f"VAULT_KV_PREFIX={env.get('VAULT_KV_PREFIX')}")
     if problems:
         raise AirflowException(

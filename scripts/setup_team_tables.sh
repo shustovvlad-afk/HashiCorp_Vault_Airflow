@@ -7,7 +7,7 @@
 #
 # Идемпотентен: повторный запуск ничего не дублирует, пароль приводит к значению из .env.
 #
-# Пароли учёток хранятся только в .env и Vault: airflow/<команда>/<PG_HOST>/vault_test/<учётка>
+# Пароли учёток хранятся только в .env и Vault: airflow/prod/mdm/{mdm,aioffice}-superapp
 # (секреты пишет vault/init.sh). DAG получает их через модуль vault_db.
 set -euo pipefail
 cd "$(dirname "$0")/.."

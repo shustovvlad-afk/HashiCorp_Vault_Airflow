@@ -3,13 +3,13 @@
 # Выполняется в Job vault-init (namespace vault) с root-токеном; Airflow этот токен не получает.
 #
 # Структура секретов (KV v2, mount airflow):
-#   airflow/<команда>/<сервер>/<база>/<учётка>  →  password [, port, conn_type]
+#   airflow/prod/mdm/<команда>-<имя> → host, database, login, password, port, conn_type
 #
 # Разграничение команд — без отдельной роли и политики на команду:
 #   - одна роль Kubernetes auth airflow-worker и одна политика airflow-team на все команды;
 #   - под задачи входит по токену своего ServiceAccount (Vault проверяет его через API кластера);
 #   - ServiceAccount команды привязан к сущности команды (identity entity, metadata team=<команда>);
-#   - политика пускает только в airflow/<metadata.team>/*.
+#   - политика пускает только в airflow/<metadata.secret_prefix>-*.
 set -eu
 
 log() { echo "[vault-init] $*"; }
@@ -55,7 +55,12 @@ log "роль kubernetes/airflow-worker (namespace $AIRFLOW_NAMESPACE)"
 #    bind_identity <сущность> <команда> <метод входа> <имя alias>
 bind_identity() {
   name=$1; team=$2; mount=$3; alias=$4
-  vault write "identity/entity/name/$name" metadata="team=$team" >/dev/null
+  case "$team" in
+    mdm) prefix=prod/mdm/mdm ;;
+    ai_office) prefix=prod/mdm/aioffice ;;
+    *) log "ОШИБКА: не настроен префикс секретов команды $team"; exit 1 ;;
+  esac
+  vault write "identity/entity/name/$name" metadata="team=$team" metadata="secret_prefix=$prefix" >/dev/null
   id=$(vault read -field=id "identity/entity/name/$name")
   acc=$(vault read -field=accessor "sys/auth/$mount")
   cur=$(vault write -field=id identity/lookup/entity \
@@ -91,18 +96,19 @@ for t in $TEAMS; do
 done
 
 # 6. Секреты команд (учётки и таблицы создаёт scripts/setup_team_tables.sh).
-put_secret() {  # <путь> <пароль> <порт>
+put_secret() {  # <путь> <пароль> <порт> <сервер> <база> <учётка>
   if [ -n "$2" ]; then
-    vault kv put "$1" password="$2" port="$3" conn_type=postgres >/dev/null
+    vault kv put "$1" password="$2" port="$3" conn_type=postgres \
+      host="$4" database="$5" login="$6" >/dev/null
     log "секрет записан: $1"
   else
     log "ВНИМАНИЕ: пароль пуст — секрет $1 не записан"
   fi
 }
-put_secret "airflow/mdm/${PG_HOST}/vault_test/${MDM_PG_USER}" "${MDM_PG_PASSWORD:-}" "$PG_PORT"
-put_secret "airflow/ai_office/${PG_HOST}/vault_test/${AI_OFFICE_PG_USER}" "${AI_OFFICE_PG_PASSWORD:-}" "$PG_PORT"
+put_secret "airflow/prod/mdm/mdm-superapp" "${MDM_PG_PASSWORD:-}" "$PG_PORT" "$PG_HOST" vault_test "$MDM_PG_USER"
+put_secret "airflow/prod/mdm/aioffice-superapp" "${AI_OFFICE_PG_PASSWORD:-}" "$PG_PORT" "$PG_HOST" vault_test "$AI_OFFICE_PG_USER"
 # Пример структуры: svc_ddaa_owner в bi_datamart_prod_01 на CLSBINDB02 (пароль придуманный).
-put_secret "airflow/mdm/${DATAMART_PG_HOST}/${DATAMART_PG_DB}/${DATAMART_PG_USER}" \
-  "${DATAMART_PG_PASSWORD:-}" "$DATAMART_PG_PORT"
+put_secret "airflow/prod/mdm/mdm-datamart" "${DATAMART_PG_PASSWORD:-}" "$DATAMART_PG_PORT" \
+  "$DATAMART_PG_HOST" "$DATAMART_PG_DB" "$DATAMART_PG_USER"
 
 log "готово"

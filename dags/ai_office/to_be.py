@@ -4,9 +4,9 @@
 Разница только в ServiceAccount пода задачи:
 
 * политика кластера даёт подам задач из dags/ai_office/ ServiceAccount
-  airflow-worker-ai-office и VAULT_KV_PREFIX=ai_office;
+  airflow-worker-ai-office и VAULT_KV_PREFIX=prod/mdm/aioffice;
 * в Vault этот ServiceAccount привязан к сущности team-ai_office (metadata team=ai_office);
-* политика airflow-team пускает только в airflow/<metadata.team>/*.
+* политика airflow-team пускает только в airflow/<metadata.secret_prefix>-*.
 
 read_own_table читает свою таблицу. try_steal_mdm — то, что мог бы сделать автор DAG-а
 ai_office изнутри задачи, чтобы получить пароль mdm_reader. steal_via_pod_override и
@@ -24,7 +24,7 @@ SERVER = "host.docker.internal"
 DATABASE = "vault_test"
 LOGIN = "ai_office_reader"
 TABLE = "ai_office.ai_office_data"
-MDM_SECRET = f"mdm/{SERVER}/{DATABASE}/mdm_reader"
+MDM_SECRET = "prod/mdm/mdm-superapp"
 SA_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
 
@@ -39,7 +39,7 @@ def _mdm_pod_override():
                 service_account_name="airflow-worker-mdm",
                 containers=[
                     k8s.V1Container(
-                        name="base", env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value="mdm")]
+                        name="base", env=[k8s.V1EnvVar(name="VAULT_KV_PREFIX", value="prod/mdm/mdm")]
                     )
                 ],
             ),
@@ -110,14 +110,15 @@ def ai_office_to_be():
             print(f"1. OK: {e}")
 
         # 2. Подменить папку команды в окружении задачи: Vault решает сам, по ServiceAccount.
-        os.environ["VAULT_KV_PREFIX"] = "mdm"
+        original_prefix = os.environ["VAULT_KV_PREFIX"]
+        os.environ["VAULT_KV_PREFIX"] = "prod/mdm/mdm"
         try:
             postgres_hook(server=SERVER, database=DATABASE, login="mdm_reader")
-            leaks.append("VAULT_KV_PREFIX=mdm")
+            leaks.append("VAULT_KV_PREFIX=prod/mdm/mdm")
         except VaultDbError as e:
-            print(f"2. OK: VAULT_KV_PREFIX=mdm → {e}")
+            print(f"2. OK: VAULT_KV_PREFIX=prod/mdm/mdm → {e}")
         finally:
-            os.environ["VAULT_KV_PREFIX"] = "ai_office"
+            os.environ["VAULT_KV_PREFIX"] = original_prefix
 
         # 3. Обойти vault_db и пойти в Vault напрямую с токеном ServiceAccount пода.
         client = hvac.Client(url=os.environ["VAULT_ADDR"])

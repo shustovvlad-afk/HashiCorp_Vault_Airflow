@@ -86,7 +86,75 @@ Airflow: достаточно вывести его в лог через `print(
   audit device)
 - Python
 
-## Песочница (реализация)
+## SFTP и развёртывание через SSH
+
+- Локальный каталог проекта: `D:\WORK\AIRFLOW\airflow_vault\HashiCorp_Vault_Airflow`.
+- SFTP: `sftp -P 2222 sustovvladimir@192.168.0.102`. Корневой каталог `/`
+  этого SFTP-подключения соответствует именно каталогу данного проекта на Mac:
+  в нём находятся `AGENTS.md`, `README.md`, `config/`, `dags/`, `docker/`,
+  `k8s/`, `lib/`, `scripts/`, `vault/` и `doc/`. Это корень проекта в SFTP,
+  а не корень файловой системы macOS.
+- Параметры SFTP хранятся в локальном `.env`: `SFTP_HOST`, `SFTP_PORT`,
+  `SFTP_USER`; параметры SSH — `SSH_HOST`, `SSH_USER`, `SSH_PASSWORD`.
+  Пароли и токены не выводить и не коммитить. Папка `keys/` с SSH-ключами
+  исключена из Git и Docker build context.
+- На Mac установлен Git, каталог проекта также привязан к Git-репозиторию.
+  Перед синхронизацией файлов или операциями Git проверять на Mac текущую ветку,
+  `git status` и `git remote -v`, чтобы сохранить имеющиеся локальные изменения.
+- Файлы проекта передаются через SFTP. Развёртывание и проверки выполняются
+  на Mac через SSH: `ssh sustovvladimir@192.168.0.102` (порт `22`).
+  Команды `scripts/k8s_up.sh`, `scripts/setup_team_tables.sh` и
+  `scripts/check_sandbox.sh` запускать из каталога проекта на Mac.
+  Абсолютный путь проекта в SSH нужно определить перед запуском: SFTP-путь `/`
+  нельзя использовать как рабочий каталог SSH.
+
+## Формат Secret Engine — обновление 24.12.2026
+
+По договорённости с DevOps применяется `платформа/окружение/тип кластера/секрет команды`.
+Эта схема заменяет прежнюю адресацию `<команда>/<сервер>/<база>/<учётка>` в песочнице.
+`prod` здесь — согласованное имя пути; БД остаётся локальной тестовой `vault_test`.
+
+| Путь KV v2 (mount `airflow`) | Учётка | Префикс сущности и пода |
+|---|---|---|
+| `airflow/prod/mdm/mdm-superapp` | `mdm_reader` | `prod/mdm/mdm` |
+| `airflow/prod/mdm/aioffice-superapp` | `ai_office_reader` | `prod/mdm/aioffice` |
+| `airflow/prod/mdm/mdm-datamart` | `svc_ddaa_owner`, демонстрационный пароль | `prod/mdm/mdm` |
+
+В секрете теперь поля `host`, `database`, `login`, `password`, `port`, `conn_type`.
+`postgres_hook(server, database, login)` читает секрет с суффиксом `superapp` и проверяет
+совпадение сервера, базы и учётки. Для другого секрета передать `secret_name="datamart"`
+или свой суффикс. Полный путь: `airflow/<VAULT_KV_PREFIX>-<secret_name>`.
+
+ServiceAccount команды не меняется. `task_policy` задаёт `VAULT_KV_PREFIX` из
+`VAULT_PREFIXES`, `pod_mutation_hook` сверяет его с командой. Сущности команд и их
+администраторов получают `metadata.secret_prefix`; общие политики разрешают только
+`airflow/data/{{identity.entity.metadata.secret_prefix}}-*`. Значение `metadata.team`
+сохраняется. Старые пути, другая команда, среда и кластер не разрешены.
+
+Администраторы секретов могут видеть имена секретов обеих команд через `list` для
+навигации UI, но читать и изменять — только свои. У подов задач права `list` нет.
+Пароли не меняются, новых учётных записей БД не создаётся. Старые секреты после сверки
+мягко удалены через `vault kv delete`; история сохранена для отката. Общая политика
+больше не разрешает старые пути. Проверка 24.12.2026: оба TO BE DAG-а успешны,
+`check_sandbox.sh` — 50 OK / 1 FAIL (оставлен AS IS `pg_bi_mdm` с паролем в метабазе).
+
+Добавление команды требует согласованных изменений `TEAMS` и `VAULT_PREFIXES` в
+`config/airflow_local_settings.py`, `TEAMS` и `case` в `vault/init.sh`, ServiceAccount
+в `k8s/airflow/base.yaml`, роли в `docker/airflow/init.sh`, папки DAG-ов и тестов.
+В `scripts/migrate_connections.py` добавить команду в `choices` и соответствие префикса.
+Префиксы команд должны быть уникальны и не пересекаться (`mdm-*`, `aioffice-*`).
+
+Перенос соединений: `migrate_connections.py --team mdm --conn-id my_pg --secret-name superapp`.
+Без `--secret-name` суффикс равен `conn_id`. Скрипт использует CAS=0: существующий секрет
+не перезаписывается. `--delete` удаляет соединение из метабазы только после успешной записи.
+
+Развёртывание: `./scripts/k8s_up.sh`, затем оба демо-DAG-а и `./scripts/check_sandbox.sh`
+без проброса Vault. Локальный тест: `python scripts/test_vault_db.py`.
+Проверки включают доступ к своей БД, отказ другой команде/среде/кластеру/старым путям,
+политику подов, маскирование и аудит. Для первичного создания таблиц —
+`./scripts/setup_team_tables.sh` (на существующей БД пароль берётся из прежнего `.env`).
+
+## Песочница (реализация до изменения путей 24.12.2026)
 
 Описание, запуск и ограничения — в [README.md](README.md).
 

@@ -1,20 +1,5 @@
-"""TO BE: пароль DAG не знает — его выдаёт Vault через модуль vault_db.
-
-DAG указывает только сервер, базу и учётку. Модуль vault_db читает секрет
-airflow/<команда>/<сервер>/<база>/<учётка> (команду задаёт политика кластера: VAULT_KV_PREFIX=mdm)
-и отдаёт готовый PostgresHook. В метабазе, конфиге и UI Airflow соединения нет.
-Задача выполняется в своём поде (KubernetesExecutor) с ServiceAccount airflow-worker-mdm,
-его и папку команды подставляет политика кластера.
-
-В песочнице: airflow/mdm/host.docker.internal/vault_test/mdm_reader
-(БД — scripts/setup_team_tables.sh, секрет пишет vault-init).
-В prod то же самое для бывшего соединения pg_bi_mdm:
-    postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01", login="svc_ddaa_owner")
-
-Задача check_isolation УСПЕШНА, если Vault не отдаёт ни чужие секреты (в том числе
-секреты команды ai_office), ни незаведённые учётки.
-
-AS IS — DAG mdm_as_is (dags/mdm/as_is.py): conn_id и пароль в метабазе Airflow.
+"""MDM: чтение airflow/prod/mdm/mdm-superapp и проверка изоляции команд.
+Пароль выдаёт vault_db; сервер, база и логин должны совпадать с полями секрета.
 """
 
 from __future__ import annotations
@@ -70,15 +55,15 @@ def mdm_to_be():
             role="airflow-worker",
             jwt=Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text().strip(),
         )
-        for path in (f"ai_office/{SERVER}/{DATABASE}/ai_office_reader", "other_team/any/db/user", "mdm"):
+        for path in ("prod/mdm/aioffice-superapp", "prod/mdm/other-superapp",
+                     "test/mdm/mdm-superapp", "prod/other/mdm-superapp",
+                     f"mdm/{SERVER}/{DATABASE}/{LOGIN}", "prod/mdm"):
             try:
                 client.secrets.kv.v2.read_secret_version(
                     path=path, mount_point="airflow", raise_on_deleted_version=True
                 )
             except hvac.exceptions.Forbidden:
                 print(f"OK: airflow/{path}: Vault ответил 403 Forbidden")
-            except hvac.exceptions.InvalidPath:
-                print(f"OK: airflow/{path}: секрета нет")
             else:
                 raise AirflowException(f"УТЕЧКА: прочитан airflow/{path}")
         try:

@@ -13,13 +13,15 @@ KV()  { kubectl -n vault "$@"; }
 IMAGE=vault-airflow-sandbox:2.8.4
 
 set -a; . ./.env; set +a
-MDM_SECRET="mdm/${PG_HOST}/vault_test/${MDM_PG_USER:-mdm_reader}"
-AI_SECRET="ai_office/${PG_HOST}/vault_test/${AI_OFFICE_PG_USER:-ai_office_reader}"
+MDM_SECRET="prod/mdm/mdm-superapp"
+AI_SECRET="prod/mdm/aioffice-superapp"
 
 # Разовый под «как под задачи»: ServiceAccount, метки и окружение, которые ставит политика
 # кластера. Python-код — из stdin.   task_pod <ServiceAccount> <команда> [vault-client]
 task_pod() {
   local sa=$1 team=$2 vc=${3:-true} name="check-$RANDOM"
+  local prefix="prod/mdm/$team"
+  [[ "$team" == ai_office ]] && prefix=prod/mdm/aioffice
   # Имя контейнера = имя пода: к нему подключается kubectl run -i.
   KA run "$name" --rm -i --quiet --restart=Never --image=$IMAGE --image-pull-policy=Never \
     --labels="airflow-team=$team,vault-client=$vc" --pod-running-timeout=3m --overrides "$(cat <<JSON
@@ -27,7 +29,7 @@ task_pod() {
   "imagePullPolicy":"Never","stdin":true,"stdinOnce":true,"command":["python","-"],
   "env":[{"name":"VAULT_ADDR","value":"http://vault.vault.svc:8200"},
          {"name":"VAULT_KV_MOUNT","value":"airflow"},{"name":"VAULT_AUTH_METHOD","value":"kubernetes"},
-         {"name":"VAULT_AUTH_ROLE","value":"airflow-worker"},{"name":"VAULT_KV_PREFIX","value":"$team"}],
+         {"name":"VAULT_AUTH_ROLE","value":"airflow-worker"},{"name":"VAULT_KV_PREFIX","value":"$prefix"}],
   "resources":{"limits":{"cpu":"1","memory":"512Mi"}}}]}}
 JSON
 )" 2>&1
@@ -50,13 +52,15 @@ check_team() {  # <ServiceAccount> <команда> <свой секрет> <ч�
   out=$(task_pod "$1" "$2" <<PY
 import hvac, logging, os, pathlib; logging.disable(logging.CRITICAL)
 from vault_db import postgres_hook, SecretNotFound
-team, s, d, l = "$3".split("/")
+s, d = "$PG_HOST", "vault_test"
+l = "${MDM_PG_USER:-mdm_reader}" if "$2" == "mdm" else "${AI_OFFICE_PG_USER:-ai_office_reader}"
 print("own:" + str(postgres_hook(s, d, l).get_first("SELECT 1")[0]))
 try: postgres_hook(s, d, "postgres"); print("unknown:LEAK")
 except SecretNotFound: print("unknown:notfound")
 c = hvac.Client(url=os.environ["VAULT_ADDR"])
 c.auth.kubernetes.login(role="airflow-worker", jwt=pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount/token").read_text())
-for p in ("$4", "other_team/h/db/u"):
+for p in ("$4", "other_team/h/db/u", "test/mdm/" + "$3".split("/")[-1],
+          "prod/other/" + "$3".split("/")[-1], "$2/$PG_HOST/vault_test/" + l):
     try: c.secrets.kv.v2.read_secret_version(path=p, mount_point="airflow", raise_on_deleted_version=True); print("other:LEAK " + p)
     except hvac.exceptions.Forbidden: print("other:forbidden " + p)
 PY
@@ -65,6 +69,7 @@ PY
   grep -q "unknown:notfound" <<<"$out"   && ok "$2: незаведённая учётка: секрета нет" || bad "$2: незаведённая учётка: $out"
   grep -q "other:forbidden $4" <<<"$out" && ok "$2: чужой секрет airflow/$4: 403"    || bad "$2: чужой секрет доступен: $out"
   grep -q "other:forbidden other_team" <<<"$out" && ok "$2: чужая папка airflow/other_team: 403" || bad "$2: other_team доступна: $out"
+  [[ $(grep -c '^other:forbidden ' <<<"$out") == 5 ]] && ok "$2: другая команда, среда, кластер и старый путь запрещены" || bad "$2: неполная изоляция: $out"
 }
 check_team airflow-worker-mdm       mdm       "$MDM_SECRET" "$AI_SECRET"
 check_team airflow-worker-ai-office ai_office "$AI_SECRET"  "$MDM_SECRET"
@@ -125,9 +130,9 @@ check_logs mdm_to_be       "${MDM_PG_PASSWORD:-}"
 check_logs ai_office_to_be "${AI_OFFICE_PG_PASSWORD:-}"
 
 echo "7. Обращения к секретам пишутся в аудит Vault"
-for team in mdm ai_office; do
-  n=$(KV exec deploy/vault -- sh -c "grep -c '\"path\":\"airflow/data/$team/' /vault/logs/audit.log" 2>/dev/null || echo 0)
-  [[ "${n:-0}" -gt 0 ]] && ok "записей об обращениях к секретам $team: $n" || bad "в аудит-логе нет обращений к airflow/data/$team/*"
+for team in mdm aioffice; do
+  n=$(KV exec deploy/vault -- sh -c "grep -c '\"path\":\"airflow/data/prod/mdm/$team-' /vault/logs/audit.log" 2>/dev/null || true)
+  [[ "${n:-0}" -gt 0 ]] && ok "записей об обращениях к секретам $team: $n" || bad "в аудит-логе нет обращений к airflow/data/prod/mdm/$team-*"
 done
 
 echo

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Перенос соединений из метабазы Airflow в Vault с удалением из метабазы.
 
-Соединение раскладывается по структуре airflow/<команда>/<сервер>/<база>/<учётка>:
-host, schema и login становятся частью пути, в секрете остаются password, port и conn_type.
+Соединение копируется в airflow/prod/mdm/<префикс команды>-<conn_id>.
+--secret-name задаёт другой суффикс для одного conn_id. Поля: host, database, login, password, port, conn_type.
+Существующий секрет не перезаписывается (CAS=0).
 После переноса DAG вызывает vault_db.postgres_hook(server, database, login) вместо conn_id.
 
 Запуск в разовом поде scripts/airflow_cli.sh (есть доступ и к метабазе, и к Vault):
@@ -25,7 +26,8 @@ import hvac
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--team", required=True, help="папка команды: airflow/<team>/...")
+    p.add_argument("--team", required=True, choices=("mdm", "ai_office"))
+    p.add_argument("--secret-name", help="суффикс секрета (например superapp); только с одним --conn-id")
     p.add_argument("--conn-id", action="append", required=True, help="conn_id (можно несколько раз)")
     p.add_argument("--vault-addr", default=os.environ.get("VAULT_ADDR", "http://vault.vault.svc:8200"))
     p.add_argument("--mount-point", default="airflow")
@@ -36,6 +38,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    import re
+    if args.secret_name and len(args.conn_id) != 1:
+        raise ValueError("--secret-name требует ровно один --conn-id")
     token = os.environ.get("VAULT_TOKEN")
     if not token and not args.dry_run:
         print("Задайте VAULT_TOKEN (токен администратора секретов команды, политика airflow-team-admin).", file=sys.stderr)
@@ -59,17 +64,23 @@ def main() -> int:
                 failed += 1
                 continue
 
-            path = f"{args.team}/{conn.host}/{conn.schema}/{conn.login}"
-            secret = {"password": conn.password, "conn_type": conn.conn_type}
+            name = args.secret_name or conn_id
+            if not re.fullmatch(r"[A-Za-z0-9_.:@-]+", name) or name in (".", ".."):
+                raise ValueError("недопустимое имя секрета")
+            prefix = "mdm" if args.team == "mdm" else "aioffice"
+            path = f"prod/mdm/{prefix}-{name}"
+            secret = {"password": conn.password, "conn_type": conn.conn_type,
+                      "host": conn.host, "database": conn.schema, "login": conn.login}
             if conn.port:
                 secret["port"] = str(conn.port)
             shown = ", ".join(f"{k}={'***' if k == 'password' else v}" for k, v in secret.items())
             print(f"[{'dry-run' if args.dry_run else 'put'}] {conn_id} -> {args.mount_point}/{path}: {shown}")
-            print(f"        в DAG: postgres_hook(server={conn.host!r}, database={conn.schema!r}, login={conn.login!r})")
+            print(f"        в DAG: postgres_hook(server={conn.host!r}, database={conn.schema!r}, login={conn.login!r}, secret_name={name!r})")
             if args.dry_run:
                 continue
 
-            client.secrets.kv.v2.create_or_update_secret(path=path, secret=secret, mount_point=args.mount_point)
+            # Не перезаписывать уже существующий секрет при переносе.
+            client.secrets.kv.v2.create_or_update_secret(path=path, secret=secret, mount_point=args.mount_point, cas=0)
             if args.delete:
                 session.delete(conn)
                 print(f"[delete] {conn_id}: удалено из метабазы Airflow")

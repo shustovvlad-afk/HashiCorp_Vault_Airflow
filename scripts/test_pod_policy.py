@@ -139,16 +139,22 @@ def test_hook() -> None:
     cases = [
         # (описание, dag_id, pod_override, ожидаем отказ)
         ("ai_office с pod_override команды mdm", "ai_office_to_be",
-         override("airflow-worker-mdm", "mdm", "mdm"), True),
+         override("airflow-worker-mdm", "mdm", "prod/mdm/mdm"), True),
         ("ai_office: свой ServiceAccount, но VAULT_KV_PREFIX=mdm", "ai_office_to_be",
-         override("airflow-worker-ai-office", "ai_office", "mdm"), True),
+         override("airflow-worker-ai-office", "ai_office", "prod/mdm/mdm"), True),
         ("ai_office без pod_override (ServiceAccount по умолчанию)", "ai_office_to_be", None, True),
         ("mdm с ServiceAccount ai_office", "mdm_to_be",
-         override("airflow-worker-ai-office", "ai_office", "ai_office"), True),
+         override("airflow-worker-ai-office", "ai_office", "prod/mdm/aioffice"), True),
         ("ai_office как задаёт политика", "ai_office_to_be",
-         override("airflow-worker-ai-office", "ai_office", "ai_office"), False),
+         override("airflow-worker-ai-office", "ai_office", "prod/mdm/aioffice"), False),
         ("mdm как задаёт политика", "mdm_to_be",
-         override("airflow-worker-mdm", "mdm", "mdm"), False),
+         override("airflow-worker-mdm", "mdm", "prod/mdm/mdm"), False),
+        ("mdm просит другое окружение", "mdm_to_be",
+         override("airflow-worker-mdm", "mdm", "test/mdm/mdm"), True),
+        ("mdm просит другой кластер", "mdm_to_be",
+         override("airflow-worker-mdm", "mdm", "prod/other/mdm"), True),
+        ("mdm использует старый префикс", "mdm_to_be",
+         override("airflow-worker-mdm", "mdm", "mdm"), True),
     ]
     for text, dag_id, pod_override, must_fail in cases:
         try:
@@ -165,7 +171,7 @@ def test_hook() -> None:
     # DAG без папки команды (такого dag_id в метабазе нет): строгий и переходный режимы.
     allow = s.ALLOW_DAGS_WITHOUT_TEAM
     label_only = k8s.V1Pod(metadata=k8s.V1ObjectMeta(labels={"vault-client": "true"}))
-    mdm = override("airflow-worker-mdm", "mdm", "mdm")
+    mdm = override("airflow-worker-mdm", "mdm", "prod/mdm/mdm")
     try:
         for mode, dag_id, pod_override, must_fail, text in (
             (False, "dag_without_team", None, True, "строгий режим, DAG без команды"),

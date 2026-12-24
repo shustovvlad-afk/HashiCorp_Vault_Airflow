@@ -1,48 +1,25 @@
-"""Подключение DAG-ов к базам данных через Vault.
+"""Подключение DAG-ов к PostgreSQL через именованные секреты Vault KV v2.
 
-DAG знает только сервер, базу и учётку. Пароль модуль берёт из Vault в момент
-вызова и отдаёт готовый hook; в метабазу, конфиг и UI Airflow пароль не попадает::
+Формат: airflow/<окружение>/<кластер>/<секрет команды>.
+Рабочие секреты: airflow/prod/mdm/mdm-superapp и airflow/prod/mdm/aioffice-superapp.
+Поля: host, database, login, password, port, conn_type.
 
-    from vault_db import postgres_hook
+    postgres_hook(server="host.docker.internal", database="vault_test", login="mdm_reader")
 
-    hook = postgres_hook(server="pg-prod-01", database="vault_test", login="mdm_reader")
-    hook.get_first("SELECT 1")
+По умолчанию secret_name="superapp". Для демонстрационного секрета MDM:
+    postgres_hook(server="CLSBINDB02", database="bi_datamart_prod_01",
+                  login="svc_ddaa_owner", secret_name="datamart")
 
-Где лежит секрет (KV v2, mount ``airflow``)::
+VAULT_KV_PREFIX задаёт политика кластера: prod/mdm/mdm или prod/mdm/aioffice.
+Путь = <VAULT_KV_PREFIX>-<secret_name>. Права Vault определяются metadata.secret_prefix
+сущности ServiceAccount, а не окружением задачи. Роль и политики общие для всех команд.
+Модуль сверяет host/database/login, создаёт Connection в памяти и отзывает токен Vault.
+Connection регистрирует пароль в маскировщике. Код задачи всё равно имеет доступ к паролю.
 
-    airflow/<команда>/<сервер>/<база>/<учётка>
-        password   обязательно
-        port       необязательно (по умолчанию 5432)
-        conn_type  необязательно (по умолчанию postgres)
-
-Задача выполняется в своём поде (KubernetesExecutor). Команду (``mdm``) задаёт не DAG,
-а политика кластера Airflow: ServiceAccount пода и переменная ``VAULT_KV_PREFIX``.
-В Vault под входит по токену своего ServiceAccount (Kubernetes auth). Роль Vault и
-политика одни на все команды; команду Vault определяет по ServiceAccount (сущность
-команды, ``metadata.team``) и пускает только в ``airflow/<команда>/*``. Если указать
-чужой ``VAULT_KV_PREFIX``, Vault ответит 403. Каждое чтение пишется в аудит Vault.
-
-Пароль регистрируется в маскировщике логов Airflow: ``print(password)`` даст ``***``.
-Код задачи выполняется в том же процессе, поэтому полностью спрятать пароль от
-автора DAG-а нельзя. Защита: доступ только к секретам своей команды, аудит чтений
-и регулярная смена паролей (следующий шаг — динамические учётки Vault).
-
-Настройки (переменные окружения пода задачи):
-
-* ``VAULT_ADDR`` — адрес Vault (по умолчанию ``http://vault.vault.svc:8200``);
-* ``VAULT_CACERT`` — CA-сертификат Vault, если сертификат выпущен внутренним УЦ
-  (по умолчанию — системные корневые сертификаты);
-* ``VAULT_KV_MOUNT`` — mount KV v2 (по умолчанию ``airflow``);
-* ``VAULT_KV_PREFIX`` — папка команды в KV (обязательно, например ``mdm``);
-* ``VAULT_AUTH_METHOD`` — ``kubernetes`` (по умолчанию) или ``jwt``;
-* ``VAULT_AUTH_ROLE`` — роль в Vault (по умолчанию ``airflow-worker``);
-* ``VAULT_AUTH_MOUNT`` — путь метода входа (по умолчанию ``jwt`` / ``kubernetes``);
-* ``VAULT_SA_TOKEN_FILE`` — токен ServiceAccount
-  (по умолчанию ``/var/run/secrets/kubernetes.io/serviceaccount/token``).
-
-``kubernetes`` — Vault спрашивает API Kubernetes (TokenReview), поэтому токен удалённого
-пода сразу перестаёт работать. ``jwt`` — Vault сам проверяет подпись токена по ключам
-кластера (``oidc_discovery_url``), если до API кластера Vault не достаёт.
+Настройки: VAULT_ADDR (http://vault.vault.svc:8200), VAULT_CACERT (системный CA по умолчанию),
+VAULT_KV_MOUNT (airflow), VAULT_KV_PREFIX (обязательно), VAULT_AUTH_METHOD (kubernetes/jwt),
+VAULT_AUTH_ROLE (airflow-worker), VAULT_AUTH_MOUNT (имя метода), VAULT_SA_TOKEN_FILE
+(/var/run/secrets/kubernetes.io/serviceaccount/token). Kubernetes auth использует TokenReview.
 """
 
 from __future__ import annotations
@@ -70,26 +47,31 @@ class SecretNotFound(VaultDbError):
     """В Vault нет секрета для этой тройки сервер/база/учётка."""
 
 
-def postgres_hook(server: str, database: str, login: str) -> PostgresHook:
+def postgres_hook(server: str, database: str, login: str, *, secret_name: str = "superapp") -> PostgresHook:
     """``PostgresHook`` к ``database`` на ``server`` под учёткой ``login``.
 
-    Пароль берётся из Vault: ``airflow/<команда>/<server>/<database>/<login>``.
+    Пароль берётся из Vault: ``airflow/<VAULT_KV_PREFIX>-<secret_name>``.
     """
     from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-    conn = _connection(server, database, login, expected_type="postgres")
+    conn = _connection(server, database, login, expected_type="postgres", secret_name=secret_name)
     return PostgresHook(connection=conn)
 
 
-def _connection(server: str, database: str, login: str, expected_type: str) -> Connection:
+def _connection(server: str, database: str, login: str, expected_type: str,
+                secret_name: str = "superapp") -> Connection:
     from airflow.models.connection import Connection
 
     for name, value in (("server", server), ("database", database), ("login", login)):
         if not value or not _PART.match(value) or value in (".", ".."):
             raise ValueError(f"{name}: недопустимое значение {value!r}")
 
-    path = f"{_prefix()}/{server}/{database}/{login}"
+    path = secret_path(secret_name)
     data = _read_secret(path)
+
+    # Не отправлять пароль на произвольный сервер или под другой учёткой.
+    if (data.get("host"), data.get("database"), data.get("login")) != (server, database, login):
+        raise SecretNotFound(f"секрет {path} не соответствует подключению {server}/{database}/{login}")
 
     conn_type = data.get("conn_type", expected_type)
     if conn_type != expected_type:
@@ -114,6 +96,17 @@ def _prefix() -> str:
     if not prefix:
         raise VaultDbError("не задан VAULT_KV_PREFIX (папка команды в Vault; ставит политика кластера)")
     return prefix
+
+
+def secret_path(secret_name: str = "superapp") -> str:
+    """KV v2 path без mount: prod/mdm/mdm-superapp или prod/mdm/aioffice-superapp."""
+    prefix = _prefix()
+    parts = prefix.split("/")
+    if len(parts) != 3 or any(not _PART.fullmatch(p) or p in (".", "..") for p in parts):
+        raise VaultDbError("VAULT_KV_PREFIX должен иметь формат <окружение>/<кластер>/<префикс команды>")
+    if not secret_name or not _PART.fullmatch(secret_name) or secret_name in (".", ".."):
+        raise ValueError("secret_name: недопустимое имя секрета")
+    return f"{prefix}-{secret_name}"
 
 
 def _read_secret(path: str) -> dict:
