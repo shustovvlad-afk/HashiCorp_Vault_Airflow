@@ -1,0 +1,6 @@
+# Sandbox decision: official docker.io/hashicorp/vault remains the Vault source.
+# KSV-0125 checks registry domains, not publisher identity or image signatures.
+# This is not the production registry policy.
+ksv0125:
+  trusted_registries:
+    - docker.io

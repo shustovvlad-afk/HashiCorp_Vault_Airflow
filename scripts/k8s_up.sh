@@ -66,7 +66,7 @@ setup_cluster() {
   fi
   log "образы"
   docker build -q -f docker/airflow/Dockerfile -t "$IMAGE" . >/dev/null
-  for img in "$IMAGE" postgres:16-alpine hashicorp/vault:1.18; do import_image "$img"; done
+  for img in "$IMAGE" postgres:16-alpine docker.io/hashicorp/vault:1.18; do import_image "$img"; done
 }
 
 setup_vault() {

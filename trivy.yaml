@@ -1,0 +1,5 @@
+# Run Trivy from the project root so this relative data path resolves correctly.
+# Keep KSV-0125 enabled; supply the sandbox's approved registry explicitly.
+rego:
+  data:
+    - config/trivy
